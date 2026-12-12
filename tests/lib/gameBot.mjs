@@ -276,13 +276,23 @@ export class GameBot {
     });
   }
 
-  waitForMessage(predicate, opts = {}) {
-    const start = this.messages.length;
-    let seen = start;
-    return this.waitUntil(() => {
-      for (; seen < this.messages.length; seen += 1) if (predicate(this.messages[seen])) return true;
+  /**
+   * Resolve with the first message matching `predicate` that arrives from now on, or from
+   * message index `opts.from` (to catch replies that came in before the wait started).
+   */
+  async waitForMessage(predicate, opts = {}) {
+    let seen = Number.isInteger(opts.from) ? opts.from : this.messages.length;
+    let found = null;
+    await this.waitUntil(() => {
+      for (; seen < this.messages.length; seen += 1) {
+        if (predicate(this.messages[seen])) {
+          found = this.messages[seen];
+          return true;
+        }
+      }
       return false;
     }, opts);
+    return found;
   }
 
   /** Create an account and character and wait until we are in the world with a self snapshot. */

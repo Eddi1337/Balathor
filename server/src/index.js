@@ -6139,6 +6139,7 @@ function simulate() {
     handlePortalTravel(client);
     // Passive waypoint discovery — walk near an obelisk to unlock it.
     discoverWaypointsNear(client);
+    refreshResourceNodesFor(client, Date.now());
   }
 
   perfAcc.players += Number(process.hrtime.bigint() - _perfT0) / 1e3;
@@ -12827,8 +12828,7 @@ function nearestStableShop(player) {
   const allNpcs = getNpcSnapshot();
   for (const n of allNpcs) {
     if (!n.isStableKeeper) continue;
-    const dist = Math.hypot(n.x - player.x, n.y - player.y);
-    if (dist > SHOP_INTERACT_RADIUS + 1) continue;
+    if (!npcShopInRange(player, `stable_${n.id}`, n)) continue;
     return {
       id: `stable_${n.id}`,
       name: n.shopName || "Stable",
@@ -12850,8 +12850,7 @@ function nearestFurnisherShop(player) {
   const allNpcs = getNpcSnapshot();
   for (const n of allNpcs) {
     if (!n.isFurnisher) continue;
-    const dist = Math.hypot(n.x - player.x, n.y - player.y);
-    if (dist > SHOP_INTERACT_RADIUS + 1) continue;
+    if (!npcShopInRange(player, `furnisher_${n.id}`, n)) continue;
     return {
       id: `furnisher_${n.id}`,
       name: n.shopName || "Marta's Workshop",
@@ -12873,8 +12872,7 @@ function nearestGatherShop(player) {
   const allNpcs = getNpcSnapshot();
   for (const n of allNpcs) {
     if (!n.isGatherVendor) continue;
-    const dist = Math.hypot(n.x - player.x, n.y - player.y);
-    if (dist > SHOP_INTERACT_RADIUS + 1) continue;
+    if (!npcShopInRange(player, `gather_vendor_${n.id}`, n)) continue;
     return {
       id: `gather_vendor_${n.id}`,
       name: n.shopName || "Tool Vendor",
@@ -13046,7 +13044,17 @@ function publicShopItem(template) {
   };
 }
 
+/** Shopkeepers patrol: once a shop is open, keep it usable while they stay this close. */
+const OPEN_NPC_SHOP_RADIUS = 8;
+
+function npcShopInRange(player, shopId, npc) {
+  const dist = Math.hypot(npc.x - player.x, npc.y - player.y);
+  if (dist <= SHOP_INTERACT_RADIUS + 1) return true;
+  return player._openShopId === shopId && dist <= OPEN_NPC_SHOP_RADIUS;
+}
+
 function sendShopWindow(client, shop) {
+  if (client.player) client.player._openShopId = shop.id;
   send(client, {
     type: "shop",
     id: shop.id,
@@ -13193,10 +13201,30 @@ function playerHasTool(player, toolKind) {
   return player.inventory.some((slot) => slot && slot.type === "tool" && slot.toolKind === toolKind);
 }
 
+const RESOURCE_NODES_RESEND_DISTANCE = 30;
+
+/**
+ * Re-send the nearby node list once the player has moved far enough (walking or teleport).
+ * It used to be sent only once at login, near spawn where there are no nodes, so every
+ * tree/rock/herb in the world stayed invisible to players. (Depletion/respawn already go
+ * out as nodeUpdate.)
+ */
+function refreshResourceNodesFor(client, now) {
+  const p = client.player;
+  if (!p) return;
+  const last = client._resourceNodesSent;
+  if (last && Math.abs(p.x - last.x) < RESOURCE_NODES_RESEND_DISTANCE && Math.abs(p.y - last.y) < RESOURCE_NODES_RESEND_DISTANCE) {
+    return;
+  }
+  if (last && now - last.at < 500) return;
+  sendResourceNodesNear(client);
+}
+
 /** Send the resource node snapshot visible to a player (nodes near them). */
 function sendResourceNodesNear(client) {
   const p = client.player;
   if (!p) return;
+  client._resourceNodesSent = { x: p.x, y: p.y, at: Date.now() };
   const VIEW_RADIUS = 80;
   const visible = [];
   for (const node of resourceNodes.values()) {

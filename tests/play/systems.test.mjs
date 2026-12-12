@@ -165,3 +165,117 @@ test("every teleport-menu destination arrives and stays there", async () => {
     mod.close();
   });
 });
+
+// ── Professions: tools → gather → craft, the way a player does it ──────────────
+const SPAWN_SOURCE = (await import("node:fs")).readFileSync(new URL("../../server/src/index.js", import.meta.url), "utf8");
+const RESOURCE_SPAWNS = [...SPAWN_SOURCE.matchAll(/\{\s*id:\s*"(rn_[^"]+)",\s*defId:\s*"([^"]+)",\s*x:\s*(-?[\d.]+),\s*y:\s*(-?[\d.]+)/g)]
+  .map((m) => ({ id: m[1], defId: m[2], x: Number(m[3]), y: Number(m[4]) }));
+
+async function buyToolsFromBram(bot) {
+  await bot.modTeleport(-8, 52);
+  let shop = null;
+  for (let attempt = 0; attempt < 6 && !shop; attempt += 1) {
+    const bram = bot.messages.findLast((m) => m.type === "snapshot")?.npcs?.find((n) => n.id === "npc_fisherman_bram");
+    if (bram) await bot.walkTo(bram.x, bram.y + 1, { tolerance: 0.8, timeout: 3000 });
+    const m0 = bot.messages.length;
+    bot.send({ type: "interact" });
+    await delay(500);
+    shop = bot.messages.slice(m0).find((m) => m.type === "shop");
+  }
+  assert.ok(shop, "Bram's tool shop opens");
+  for (const item of shop.stock.filter((s) => s.type === "tool")) {
+    bot.send({ type: "shopBuy", templateId: item.templateId });
+    await delay(120);
+  }
+  await bot.waitUntil(() => ["fishing_rod", "pickaxe", "hatchet", "sickle"].every((k) => bot.self.inventory.some((it) => it?.toolKind === k)), { label: "owns all four tools" });
+}
+
+async function gatherAt(bot, node) {
+  await bot.modTeleport(node.x + 1.2, node.y);
+  await delay(250);
+  const m0 = bot.messages.length;
+  bot.send({ type: "interact" });
+  const start = await bot.waitForMessage((m) => m.type === "gatherStart" || m.type === "serverMessage", { label: `gather ${node.id}`, from: m0 });
+  assert.equal(start.type, "gatherStart", `${node.id}: gathering starts (${start.message || ""})`);
+  await bot.waitForMessage((m) => m.type === "gatherComplete", { label: `${node.id} complete`, timeout: start.durationMs + 4000, from: m0 });
+}
+
+const countItem = (bot, templateId) => bot.self.inventory.filter((it) => it?.templateId === templateId).reduce((n, it) => n + (it.qty || it.quantity || 1), 0);
+
+test("resource nodes appear on the client wherever the player goes", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).login("testmod", "test-mod-password");
+    for (const defId of [...new Set(RESOURCE_SPAWNS.map((s) => s.defId))]) {
+      const node = RESOURCE_SPAWNS.find((s) => s.defId === defId);
+      const m0 = bot.messages.length;
+      await bot.modTeleport(node.x + 2, node.y);
+      await bot.waitUntil(() => bot.messages.slice(m0).some((m) => m.type === "resourceNodes" && m.nodes.some((n) => n.id === node.id)), { label: `${node.id} (${defId}) sent to the client` });
+    }
+    bot.close();
+  });
+});
+
+test("mine copper, smelt it at the forge; catch a fish, cook it at the campfire", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).login("testmod", "test-mod-password");
+    await buyToolsFromBram(bot);
+    const copper = RESOURCE_SPAWNS.filter((s) => s.defId === "copper_rock");
+    assert.ok(copper.length >= 1, "copper rocks exist");
+    for (let i = 0; countItem(bot, "mat_copper_ore") < 3 && i < 9; i += 1) {
+      await gatherAt(bot, copper[i % copper.length]);
+      await delay(300);
+    }
+    assert.ok(countItem(bot, "mat_copper_ore") >= 3, `mined 3 copper ore (have ${countItem(bot, "mat_copper_ore")})`);
+    await bot.modTeleport(54, 43.5);
+    let m0 = bot.messages.length;
+    bot.send({ type: "craftRecipe", stationId: "cs_hub_forge", recipeId: "recipe_copper_bar" });
+    const smelt = await bot.waitForMessage((m) => m.type === "craftStart" || m.type === "craftComplete" || m.type === "serverMessage", { label: "smelt", from: m0 });
+    assert.notEqual(smelt.type, "serverMessage", `smelting starts (${smelt.message || ""})`);
+    await bot.waitUntil(() => countItem(bot, "mat_copper_bar") >= 1, { label: "copper bar made", timeout: 15000 });
+
+    // Fishing: the nearest water is out at the moat corners.
+    const fishSpot = { x: -35.5, y: 126 };
+    assert.ok(!world.isBlockedCircle(fishSpot.x, fishSpot.y), "fishing spot is open");
+    for (let tries = 0; countItem(bot, "fish_minnow") < 1 && tries < 4; tries += 1) {
+      await bot.modTeleport(fishSpot.x, fishSpot.y);
+      m0 = bot.messages.length;
+      bot.send({ type: "interact" });
+      await bot.waitForMessage((m) => m.type === "fishingCast", { label: "cast", from: m0 });
+      await bot.waitForMessage((m) => m.type === "fishingBite", { label: "bite", timeout: 30000, from: m0 });
+      bot.send({ type: "fishingCatch" });
+      await bot.waitForMessage((m) => m.type === "fishingCaught" || m.type === "fishingEscaped" || m.type === "fishingMissed", { label: "catch result", from: m0 });
+      await delay(300);
+    }
+    const fishTemplates = bot.self.inventory.filter((it) => it?.templateId?.startsWith("fish_")).map((it) => it.templateId);
+    assert.ok(fishTemplates.length >= 1, "caught a fish");
+    if (countItem(bot, "fish_minnow") >= 1) {
+      await bot.modTeleport(-5, 29.5);
+      m0 = bot.messages.length;
+      bot.send({ type: "craftRecipe", stationId: "cs_hub_campfire", recipeId: "recipe_cooked_fish" });
+      await bot.waitUntil(() => countItem(bot, "food_cooked_fish") >= 1, { label: "cooked fish", timeout: 15000 });
+    }
+    assert.deepEqual(server.errors(), [], "no server handler errors");
+    bot.close();
+  });
+});
+
+test("an open NPC shop keeps working when the shopkeeper wanders a few steps", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).login("testmod", "test-mod-password");
+    await bot.modTeleport(-8, 51);
+    const m0 = bot.messages.length;
+    bot.send({ type: "interact" });
+    await bot.waitForMessage((m) => m.type === "shop", { label: "tool shop", from: m0 });
+    // Step 4 tiles away (as if Bram patrolled off) and buy from the open window.
+    await bot.modTeleport(-8, 55);
+    const s0 = bot.serverMessages.length;
+    bot.send({ type: "shopBuy", templateId: "tool_pickaxe" });
+    await bot.waitUntil(() => bot.self.inventory.some((it) => it?.toolKind === "pickaxe"), { label: `bought (${bot.serverMessages.slice(s0).map((m) => m.message)})` });
+    // Far away the shop is closed.
+    await bot.modTeleport(-8, 75);
+    const s1 = bot.serverMessages.length;
+    bot.send({ type: "shopBuy", templateId: "tool_hatchet" });
+    await bot.waitUntil(() => bot.serverMessages.slice(s1).some((m) => m.message === "shop_not_nearby"), { label: "refused when far" });
+    bot.close();
+  });
+});
