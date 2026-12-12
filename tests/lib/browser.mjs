@@ -151,7 +151,11 @@ export class Page {
       this.listeners.add(fn);
     });
     await this.send("Page.navigate", { url });
-    await loaded;
+    let timer;
+    await Promise.race([
+      loaded,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`page load timed out: ${url}`)), 30000); })
+    ]).finally(() => clearTimeout(timer));
   }
 
   /** Evaluate an expression (or a function source + args) in the page; returns its JSON value. */

@@ -212,10 +212,10 @@ test("mobile layout: joystick moves the player on a phone-sized screen", { skip 
       await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(rect.x + (rect.w * 0.4 * i) / 6, rect.y) });
       await delay(30);
     }
-    await delay(800);
+    // Keep holding until the player has walked (slow CI machines need longer than 800 ms).
+    await page.waitFor(`state.players.get(state.selfId).x > ${start.x + 0.8}`, { label: "dragging the joystick right walks right", timeout: 4000 });
     await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await delay(200);
-    assert.ok((await selfPos(page)).x > start.x + 0.8, "dragging the joystick right walks right");
     assert.deepEqual(page.errors(), [], "no console errors on mobile");
   });
 });

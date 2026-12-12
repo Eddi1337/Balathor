@@ -125,9 +125,18 @@ export async function startServer(extraEnv = {}) {
       return logs.filter((line) => /\b(Error|TypeError|ReferenceError|RangeError)\b|tick failed|Unhandled|uncaught/i.test(line));
     },
     async stop() {
-      if (child.exitCode === null) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => child.once("exit", resolve));
         child.kill("SIGTERM");
-        await new Promise((resolve) => child.once("exit", resolve));
+        // A server stuck in a synchronous loop never runs its SIGTERM handler: kill it and
+        // fail loudly instead of hanging the whole test run.
+        const stuck = await Promise.race([exited.then(() => false), delay(5000).then(() => true)]);
+        if (stuck) {
+          child.kill("SIGKILL");
+          await exited;
+          fs.rmSync(dir, { recursive: true, force: true });
+          throw new Error(`server did not exit within 5s of SIGTERM (main thread stuck?). Last log lines:\n${logs.slice(-15).join("\n")}`);
+        }
       }
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -153,9 +162,13 @@ export async function startClient(gameServerUrl) {
     port,
     url: `http://127.0.0.1:${port}/`,
     async stop() {
-      if (child.exitCode === null) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => child.once("exit", resolve));
         child.kill("SIGTERM");
-        await new Promise((resolve) => child.once("exit", resolve));
+        if (await Promise.race([exited.then(() => false), delay(5000).then(() => true)])) {
+          child.kill("SIGKILL");
+          await exited;
+        }
       }
     }
   };
