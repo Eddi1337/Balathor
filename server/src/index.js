@@ -2359,6 +2359,7 @@ const server = http.createServer((req, res) => {
       maxClients: MAX_CONNECTED_CLIENTS,
       idleDisconnectMs: IDLE_DISCONNECT_MS,
       simulationPaused: !simulationRunning,
+      cachedChunks: chunkCache.size,
       tickRate: TICK_RATE,
       snapshotRate: SNAPSHOT_RATE,
       aiTickDivisor: AI_TICK_DIVISOR,
@@ -11938,8 +11939,15 @@ function shutdownChunkWorkers() {
   }
 }
 
+// ~4 KB per cached chunk. The cache is only dropped once the server is idle, so cap it while
+// players roam (oldest first; an evicted chunk is simply generated again if needed).
+const MAX_CACHED_CHUNKS = Math.max(1000, Number(process.env.MAX_CACHED_CHUNKS) || 40000);
+
 function deliverGeneratedChunk(key, chunk) {
   chunkCache.set(key, chunk);
+  while (chunkCache.size > MAX_CACHED_CHUNKS) {
+    chunkCache.delete(chunkCache.keys().next().value);
+  }
   const waiters = pendingChunkClients.get(key);
   pendingChunkClients.delete(key);
   if (!waiters) return;

@@ -82,3 +82,19 @@ test("20 active players: full tick rate, bounded snapshots, sane CPU", async () 
     for (const b of bots) b.close();
   });
 });
+
+test("the server's chunk cache stays capped while players roam", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    for (let i = 0; i < 40; i += 1) {
+      await mod.modTeleport(-3000 + i * 150, (i % 4) * 150);
+      await delay(150);
+    }
+    await delay(1500);
+    const health = await server.health();
+    assert.ok(health.cachedChunks > 0 && health.cachedChunks <= 1000, `cache capped at MAX_CACHED_CHUNKS (${health.cachedChunks})`);
+    await mod.modTeleport(60, 60);
+    assert.ok((await mod.walk({ right: true }, 500)) > 0.5, "the world still works");
+    mod.close();
+  }, { MAX_CACHED_CHUNKS: "1000" });
+});
