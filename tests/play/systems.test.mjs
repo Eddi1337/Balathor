@@ -521,3 +521,74 @@ test("minigames play through: moat swim trial, Ringforge tech hatches, Rust mini
     mod.close();
   });
 });
+
+test("ride the Oasis caravan from the hub stop and hop off on open ground", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    await mod.modTeleport(1, -29);
+    mod.sendView();
+    let caravan;
+    await mod.waitUntil(() => (caravan = mod.messages.findLast((m) => m.type === "snapshot")?.caravans?.find((c) => c.id === "caravan_oasis")), { label: "caravan waiting at the hub stop" });
+    await mod.modTeleport(caravan.x + 1, caravan.y + 1);
+    const s0 = mod.serverMessages.length;
+    mod.send({ type: "caravanRide", caravanId: caravan.id });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "caravan_boarded"), { label: "boarded the caravan" });
+    // It rests up to 9 s at each stop before rolling on.
+    const start = { x: mod.self.x, y: mod.self.y };
+    await mod.waitUntil(() => Math.hypot(mod.self.x - start.x, mod.self.y - start.y) > 2, { label: "the caravan carries its passenger", timeout: 15000 });
+    mod.send({ type: "caravanDisembark" });
+    await delay(400);
+    assert.equal(world.isBlockedCircle(mod.self.x, mod.self.y), false, "hopped off onto open ground");
+    assert.ok((await mod.walk({ right: true }, 600)) > 0.8, "can walk after hopping off");
+    mod.close();
+  });
+});
+
+test("buy from a travelling peddler and sell it back", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    await mod.modTeleport(-18, 19.2);
+    let hawk;
+    await mod.waitUntil(() => (hawk = mod.messages.findLast((m) => m.type === "snapshot")?.npcs?.find((n) => n.isTrader)), { label: "a peddler nearby" });
+    await mod.modTeleport(hawk.x, hawk.y + 1.2);
+    let m0 = mod.messages.length;
+    mod.send({ type: "traderOpen", npcId: hawk.id });
+    const stock = await mod.waitForMessage((m) => m.type === "traderInventory", { label: "peddler stock", from: m0 });
+    const entry = stock.items.find((it) => !it.sold);
+    assert.ok(entry, "peddler has something for sale");
+    mod.send({ type: "buyItem", npcId: hawk.id, index: entry.index });
+    const s0 = mod.serverMessages.length;
+    await mod.waitUntil(() => mod.self.inventory.some((it) => it?.name === entry.item.name), { label: `bought it (${hawk.id} #${entry.index}: ${mod.serverMessages.slice(s0).map((m) => m.message)}; peddler ${JSON.stringify((({ x, y }) => ({ x, y }))(mod.messages.findLast((m) => m.type === "snapshot").npcs.find((n) => n.id === hawk.id) || {}))} me ${mod.self.x.toFixed(1)},${mod.self.y.toFixed(1)}; inv ${mod.self.inventory.filter(Boolean).map((i) => i.name)}; want ${entry.item.name})` });
+    const gold = mod.self.gold;
+    mod.send({ type: "sellItem", npcId: hawk.id, slot: mod.self.inventory.findIndex((it) => it?.name === entry.item.name) });
+    await mod.waitUntil(() => !mod.self.inventory.some((it) => it?.name === entry.item.name) && mod.self.gold > gold, { label: "sold it back for gold" });
+    m0 = mod.messages.length;
+    mod.send({ type: "buyItem", npcId: hawk.id, index: entry.index });
+    await mod.waitForMessage((m) => m.type === "serverMessage" && m.message === "item_sold_out", { label: "a sold item cannot be bought twice", from: m0 });
+    mod.close();
+  });
+});
+
+test("camp chests can be looted once and restock later for the next adventurer", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const camp = world.ENEMY_CAMPS[0];
+    await mod.modTeleport(camp.x + 1.5, camp.y + 3);
+    mod.sendView();
+    let chest;
+    await mod.waitUntil(() => (chest = mod.messages.findLast((m) => m.type === "snapshot")?.chests?.find((c) => !c.opened)), { label: "a closed chest at the camp" });
+    await mod.modTeleport(chest.x, chest.y + 1.2);
+    let s0 = mod.serverMessages.length;
+    mod.send({ type: "lootChest", chestId: chest.id });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "chest_looted"), { label: "looted" });
+    s0 = mod.serverMessages.length;
+    mod.send({ type: "lootChest", chestId: chest.id });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "nothing_nearby"), { label: "cannot loot twice" });
+    // Restocks (CHEST_REFILL_MS is shortened for this server).
+    await mod.waitUntil(() => mod.messages.findLast((m) => m.type === "snapshot")?.chests?.some((c) => c.id === chest.id && !c.opened), { label: "chest restocked", timeout: 12000 });
+    s0 = mod.serverMessages.length;
+    mod.send({ type: "lootChest", chestId: chest.id });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "chest_looted"), { label: "looted again after restock" });
+    mod.close();
+  }, { CHEST_REFILL_MS: "3000" });
+});

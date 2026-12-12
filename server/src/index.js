@@ -6240,6 +6240,7 @@ function simulate() {
   // Expire food buffs periodically (every 4 seconds)
   if (tick % (TICK_RATE * 4) === 0) {
     expireFoodBuffs(Date.now());
+    refillLootedChests(Date.now());
   }
 
   snapshotAccumulator += SNAPSHOT_RATE;
@@ -7830,7 +7831,11 @@ function joinWorld(client, message, savedCharacter = null) {
     xpToNext: xpForNextLevel(clampInteger(savedCharacter?.level ?? 1, 1, 1000)),
     statPoints: isMod ? 9999 : clampInteger(savedCharacter?.statPoints ?? 0, 0, 1000),
     stats: sanitizeStats(savedCharacter?.stats),
-    gold: clampInteger(savedCharacter?.gold ?? STARTING_GOLD, 0, 100000000),
+    // Mods are topped up every tick; start them topped up so a purchase before the first
+    // tick does not fail.
+    gold: isMod
+      ? Math.max(99000000, clampInteger(savedCharacter?.gold ?? 0, 0, 100000000))
+      : clampInteger(savedCharacter?.gold ?? STARTING_GOLD, 0, 100000000),
     quests: sanitizeQuestLog(savedCharacter?.quests),
     professions: sanitizeProfessions(savedCharacter?.professions),
     inventory: sanitizeInventory(savedCharacter?.inventory),
@@ -8244,6 +8249,26 @@ function handleModTeleport(client, message) {
   broadcastSnapshot();
 }
 
+/**
+ * Looted chests restock with a fresh roll after a while (they used to stay empty until the
+ * next server restart, so the first player after a deploy emptied all of them). Checked
+ * from simulate(), never from a timer, so an idle server stays asleep.
+ */
+const CHEST_REFILL_MS = Math.max(1000, Number(process.env.CHEST_REFILL_MS) || 10 * 60 * 1000);
+const openedChests = new Set();
+function refillLootedChests(now) {
+  if (!openedChests.size) return;
+  let refilled = false;
+  for (const chest of openedChests) {
+    if (now < chest.refillAt) continue;
+    chest.item = createLootItem(chest.x, chest.y, chest.quality || 0.25);
+    chest.opened = false;
+    openedChests.delete(chest);
+    refilled = true;
+  }
+  if (refilled) broadcastSnapshot();
+}
+
 function lootWorldChest(client, chest) {
   if (!client.player || !chest || chest.opened) {
     return false;
@@ -8253,6 +8278,8 @@ function lootWorldChest(client, chest) {
     return true;
   }
   chest.opened = true;
+  chest.refillAt = Date.now() + CHEST_REFILL_MS;
+  openedChests.add(chest);
   if (minigames) {
     minigames.onChestLoot(client, chest);
   }
@@ -12698,6 +12725,7 @@ function createChests() {
       x: Number((camp.x + 1.5 + (index % 2)).toFixed(2)),
       y: Number((camp.y + 1.5).toFixed(2)),
       opened: false,
+      quality: camp.boss ? 0.7 : 0.25,
       item
     };
   });
@@ -12709,6 +12737,7 @@ function createChests() {
       x: Number(isle.x.toFixed(2)),
       y: Number((isle.y + 1).toFixed(2)),
       opened: false,
+      quality: Number(isle.content.quality) || 0.4,
       item: createLootItem(isle.x, isle.y, Number(isle.content.quality) || 0.4)
     }));
   return [...landChests, ...oceanChests];

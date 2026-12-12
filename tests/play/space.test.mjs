@@ -180,3 +180,22 @@ test("the asteroid lane starts from the cockpit and pays out after the three bea
     bot.close();
   });
 });
+
+test("a pilot fires forward missiles in open space, limited by the cooldown", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).createCharacter();
+    await boardStarterShip(bot);
+    await flyTo(bot, bot.self.x, bot.self.y + 80, { radius: 6, timeout: 20000 });
+    assert.ok(world.canAttackAt(bot.self.x, bot.self.y), "out of the station's safe zone");
+    const m0 = bot.messages.length;
+    for (let i = 0; i < 4; i += 1) {
+      bot.send({ type: "shipFire", weaponMode: "missile", forward: true });
+      await delay(300);
+    }
+    await delay(400);
+    const shots = bot.messages.slice(m0).filter((m) => m.type === "combat" && m.attackerId === bot.selfId);
+    assert.ok(shots.length >= 1, "the missile launches");
+    assert.ok(shots.length < 4, `cooldown limits spam (${shots.length} of 4)`);
+    bot.close();
+  });
+});
