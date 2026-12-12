@@ -516,3 +516,47 @@ test("phone layout: touching a window's header does not make the sheet jump", { 
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { width: 390, height: 844 });
 });
+
+test("trading in the real client: right-click a player, Trade, offer an item, Ready, Confirm", { skip }, async () => {
+  await withGame(async ({ page, server }) => {
+    const { GameBot } = await import("../lib/gameBot.mjs");
+    const buyer = await new GameBot(server.url).createCharacter();
+    try {
+      await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+      const mouse = (type, x, y, button = "left") => page.send("Input.dispatchMouseEvent", { type, x, y, button, buttons: type === "mouseReleased" ? 0 : button === "right" ? 2 : 1, clickCount: 1 });
+      const clickAt = async ({ x, y }, button = "left") => { await mouse("mouseMoved", x, y); await mouse("mousePressed", x, y, button); await mouse("mouseReleased", x, y, button); await delay(350); };
+      const center = (sel) => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+      // Buy something at the trader shelf to offer.
+      await page.eval(`send({ type: "modTeleport", x: 6.5, y: -54.3 }); true`);
+      await delay(1200);
+      await page.holdKey("e", 100, "KeyE");
+      await page.waitFor(`document.querySelector('[data-shop-action="buy"]')`, { label: "shelf open", timeout: 4000 });
+      await page.eval(`document.querySelector('[data-shop-action="buy"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); true`);
+      await page.waitFor(`state.inventory.some(Boolean)`, { label: "bought an item", timeout: 4000 });
+      await page.holdKey("Escape", 60, "Escape");
+      const itemName = await page.eval(`state.inventory.find(Boolean).name`);
+      await page.eval(`send({ type: "modTeleport", x: ${buyer.self.x + 1.5}, y: ${buyer.self.y} }); true`);
+      await page.waitFor(`state.players.has(${JSON.stringify(buyer.selfId)})`, { label: "buyer visible", timeout: 4000 });
+      await delay(800);
+      const onScreen = await page.eval(`(() => { const p = state.players.get(${JSON.stringify(buyer.selfId)}); const r = canvas.getBoundingClientRect(); const sx = (p.renderX ?? p.x) * TILE_SIZE - state.camera.x + canvas.width / 2; const sy = (p.renderY ?? p.y) * TILE_SIZE - state.camera.y + canvas.height / 2; return { x: Math.round(r.left + sx * r.width / canvas.width), y: Math.round(r.top + sy * r.height / canvas.height) }; })()`);
+      await clickAt(onScreen, "right");
+      await page.waitFor(`!playerContextMenu.classList.contains("hidden")`, { label: "player menu", timeout: 3000 });
+      await clickAt(await center('[data-pctx="trade"]'));
+      await page.waitFor(`!tradePanel.classList.contains("hidden")`, { label: "trade window", timeout: 4000 });
+      await clickAt(await center("#tradeYourSlots .trade-slot"));
+      await clickAt(await center(".trade-picker-item"));
+      await page.waitFor(`document.querySelector("#tradeYourSlots .trade-slot").classList.contains("filled")`, { label: "item offered", timeout: 3000 });
+      const selfId = await page.eval(`state.selfId`);
+      await clickAt(await center("#tradeYourLock"));
+      buyer.send({ type: "tradeLock", partnerId: selfId, locked: true });
+      await delay(400);
+      await clickAt(await center("#tradeConfirmBtn"));
+      buyer.send({ type: "tradeConfirm", partnerId: selfId });
+      await buyer.waitUntil(() => buyer.self.inventory.some((it) => it?.name === itemName), { label: "buyer received the item" });
+      await page.waitFor(`tradePanel.classList.contains("hidden") && !state.inventory.some((it) => it?.name === ${JSON.stringify(itemName)})`, { label: "trade window closed, item gone", timeout: 4000 });
+      assert.deepEqual(page.errors(), [], "no console errors");
+    } finally {
+      buyer.close();
+    }
+  }, { desktop: true });
+});
