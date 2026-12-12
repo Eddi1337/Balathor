@@ -2165,7 +2165,10 @@ function applyFoodBuff(playerId, buff) {
 function expireFoodBuffs(now) {
   for (const [pid, buffs] of playerFoodBuffs) {
     const alive = buffs.filter((b) => b.expiresAt > now);
-    if (alive.length !== buffs.length) {
+    if (!alive.length) {
+      // Player ids are per connection: drop empty entries so the map cannot grow forever.
+      playerFoodBuffs.delete(pid);
+    } else if (alive.length !== buffs.length) {
       playerFoodBuffs.set(pid, alive);
     }
   }
@@ -7080,6 +7083,8 @@ const handlerErrorCounts = new Map();
 function reportHandlerError(where, error) {
   const key = `${where}:${error && error.message}`;
   const seen = handlerErrorCounts.get(key) || 0;
+  // Keys include error text (which can vary): keep the map small.
+  if (!seen && handlerErrorCounts.size >= 500) handlerErrorCounts.clear();
   handlerErrorCounts.set(key, seen + 1);
   if (seen === 0 || seen % 1000 === 0) {
     console.error(`[handler] ${where} failed (x${seen + 1}):`, error);
