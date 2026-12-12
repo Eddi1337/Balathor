@@ -309,3 +309,32 @@ test("a server restart (deploy) puts players straight back where they were", { s
     await server.stop();
   }
 });
+
+test("long journeys keep client memory bounded and revisited places still render", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const home = await canvasStats(page);
+    // Stay in the fantasy world: a theme change clears the cache, a long walk does not.
+    const { createRequire } = await import("node:module");
+    const world = createRequire(import.meta.url)("../../server/src/world.js");
+    const spots = [];
+    for (let y = -500; y <= 500; y += 70) for (let x = -500; x <= 500; x += 70) if (world.worldIdAt(x, y) === "fantasy") spots.push([x, y]);
+    for (const [x, y] of spots.slice(0, 60)) {
+      await page.eval(`send({ type: "modTeleport", x: ${x}, y: ${y} }); true`);
+      await delay(250);
+    }
+    await delay(1000);
+    // Walking (unlike teleporting) never clears the drawn-chunk cache: draw 300 chunks the way
+    // a long walk would and check it stays capped.
+    await page.eval(`(() => { for (let i = 0; i < 300; i += 1) getChunkCanvas(1000 + i, 7); return true; })()`);
+    const sizes = await page.eval(`({ canvases: chunkCanvasCache.size, chunks: state.chunks.size })`);
+    assert.ok(sizes.canvases <= 128, `chunk canvas cache stays bounded (${sizes.canvases})`);
+    assert.ok(sizes.chunks <= 1500 + 50, `chunk data stays bounded (${sizes.chunks})`);
+    await travelTo(page, 0, 0);
+    await page.waitFor(`state.chunks.size > 0 && state.chunks.has(chunkKey(0, 0))`, { label: "home chunks re-fetched" });
+    await delay(1500);
+    const back = await canvasStats(page);
+    assert.ok(back.std > home.std * 0.5, `home renders again after the trip (${JSON.stringify(back)})`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});

@@ -1798,6 +1798,7 @@ function handleServerMessage(message) {
     const key = chunkKey(message.cx, message.cy);
     state.chunks.set(key, message);
     chunkCanvasCache.delete(key);
+    pruneFarChunks();
     indexChunkPortals(message);
     indexChunkCaveEntrances(message);
     indexChunkBuildings(message);
@@ -9860,9 +9861,39 @@ function drawTitleWorld() {
   }
 }
 
+// Each cached chunk canvas is 512x512 RGBA (~1 MB). Keep only the most recently drawn ones:
+// the cache used to grow with every chunk ever seen and could exhaust a phone's memory.
+const MAX_CHUNK_CANVASES = 128;
+// Chunk data far from the player is dropped (and re-requested if they come back).
+const MAX_CACHED_CHUNKS = 1500;
+const CHUNK_KEEP_RADIUS = 24;
+
+function pruneFarChunks() {
+  if (state.chunks.size <= MAX_CACHED_CHUNKS) return;
+  const self = state.players.get(state.selfId);
+  if (!self) return;
+  const pcx = Math.floor(self.x / CHUNK_SIZE);
+  const pcy = Math.floor(self.y / CHUNK_SIZE);
+  for (const [key, chunk] of state.chunks) {
+    if (Math.max(Math.abs(chunk.cx - pcx), Math.abs(chunk.cy - pcy)) > CHUNK_KEEP_RADIUS) {
+      state.chunks.delete(key);
+      chunkCanvasCache.delete(key);
+    }
+  }
+}
+
 function getChunkCanvas(cx, cy) {
   const key = `${cx},${cy}`;
-  if (chunkCanvasCache.has(key)) return chunkCanvasCache.get(key);
+  const cached = chunkCanvasCache.get(key);
+  if (cached) {
+    // Map order doubles as LRU order: move to the newest end.
+    chunkCanvasCache.delete(key);
+    chunkCanvasCache.set(key, cached);
+    return cached;
+  }
+  while (chunkCanvasCache.size >= MAX_CHUNK_CANVASES) {
+    chunkCanvasCache.delete(chunkCanvasCache.keys().next().value);
+  }
 
   const oc = new OffscreenCanvas(CHUNK_SIZE * TILE_SIZE, CHUNK_SIZE * TILE_SIZE);
   const mainCtx = ctx;
