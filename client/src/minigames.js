@@ -380,9 +380,7 @@
     }
     if (msg.type === "minigameEnd") {
       state.session = null;
-      if (msg.reward?.chat) {
-        deps.appendChat({ kind: "system", name: "Realm", text: msg.reward.chat });
-      }
+      // The server also sends the result as a chat line; printing reward.chat here showed it twice.
       return;
     }
     if (msg.type === "minigameDebuff") {

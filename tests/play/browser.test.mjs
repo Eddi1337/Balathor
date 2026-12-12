@@ -649,3 +649,30 @@ test("minigames: Escape leaves darts, walking away ends it, and other activities
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("darts with the mouse: three press-and-release throws finish the round and the result is shown once", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const { createRequire } = await import("node:module");
+    const { MINIGAME_SITES } = createRequire(import.meta.url)("../../server/src/minigameSites.js");
+    const s = MINIGAME_SITES.find((x) => x.id === "mg_darts");
+    const a = { x: s.x + (s.footprintW || 1) / 2, y: s.y + (s.footprintH || 1) / 2 };
+    await page.eval(`send({ type: "modTeleport", x: ${a.x}, y: ${a.y + 1.6} }); true`);
+    await delay(1500);
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`BalathorMinigames.isActive()`, { label: "darts started", timeout: 4000 });
+    const mouse = (type, x, y) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+    for (let i = 0; i < 6 && (await page.eval(`BalathorMinigames.isActive()`)); i += 1) {
+      const p = await page.eval(`(() => { const r = canvas.getBoundingClientRect(); const z = getEffectiveWorldZoom() || 1; const sx = (${a.x} * TILE_SIZE - state.camera.x) * z + canvas.width / 2; const sy = (${a.y} * TILE_SIZE - state.camera.y) * z + canvas.height / 2; return { x: r.left + sx * r.width / canvas.width, y: r.top + sy * r.height / canvas.height }; })()`);
+      await mouse("mouseMoved", p.x, p.y);
+      await mouse("mousePressed", p.x, p.y);
+      await delay(450);
+      await mouse("mouseReleased", p.x, p.y);
+      await delay(500);
+    }
+    await page.waitFor(`!BalathorMinigames.isActive()`, { label: "round over", timeout: 4000 });
+    const lines = await page.eval(`[...document.querySelectorAll("#chatMessages > *")].map((e) => e.textContent).filter((t) => t.includes("Dart round over"))`);
+    assert.equal(lines.length, 1, `result shown once (${JSON.stringify(lines)})`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
