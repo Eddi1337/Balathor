@@ -9467,7 +9467,8 @@ function drawWarpHud() {
   }
   const self = state.players.get(state.selfId);
   const role = self?.ship?.stationRole;
-  if (self?.ship?.deckMode && !isPilotShipRole(role)) {
+  // Boats have no warp drive: on the ocean the button only answered "can't teleport here".
+  if ((self?.ship?.deckMode && !isPilotShipRole(role)) || isNauticalHull(self?.ship?.hullClass)) {
     state.warpButtonRect = null;
     return;
   }

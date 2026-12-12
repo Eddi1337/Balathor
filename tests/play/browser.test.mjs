@@ -342,3 +342,38 @@ test("long journeys keep client memory bounded and revisited places still render
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("pirate seas in the real client: pier terminal buttons board the boat and the helm sails it", { skip }, async () => {
+  const { createRequire } = await import("node:module");
+  const oceanus = createRequire(import.meta.url)("../../server/src/worlds/oceanusWorld.js");
+  const port = oceanus.oceanusPortById("starter_isle_dock");
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const ship = async () => JSON.parse(await page.eval(`JSON.stringify(state.players.get(state.selfId)?.ship || null)`));
+    const role = () => page.eval(`state.players.get(state.selfId)?.ship?.stationRole || null`);
+    const press = (action) => page.eval(`(() => { const b = document.querySelector('[data-ship-terminal-action="${action}"]'); b?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); return Boolean(b); })()`);
+    // Stand at the pier terminal itself (18 tiles from where the boat moors) and use its buttons.
+    await page.eval(`send({ type: "modTeleport", x: ${port.terminalX}, y: ${port.terminalY + 1.5} }); true`);
+    await delay(1500);
+    await page.holdKey("e", 120, "KeyE");
+    await page.waitFor(`state.shipTerminal?.open && document.querySelector('[data-ship-terminal-action="board"]')`, { label: "pier terminal open" });
+    assert.ok(await press("board"), "terminal lists a boat to board");
+    await page.waitFor(`state.players.get(state.selfId)?.ship?.boarded === true`, { label: "boarded from the terminal button", timeout: 6000 });
+    const moored = await ship();
+    assert.notEqual(moored.hullClass, "skiff", `boarded the boat, not the spaceship (${moored.hullClass})`);
+    // Take the helm (on the deck's centre line) and sail.
+    for (let dx = -8; dx <= 8 && (await role()) !== "pilot"; dx += 0.5) {
+      await page.eval(`send({ type: "interact", x: ${moored.worldX + dx}, y: ${moored.worldY} }); true`);
+      await delay(150);
+      const r = await role();
+      if (r && r !== "pilot") { await page.eval(`send({ type: "interact" }); true`); await delay(150); }
+    }
+    assert.equal(await role(), "pilot", "took the helm");
+    await page.holdKey("w", 3500, "KeyW");
+    const sailing = await ship();
+    assert.equal(sailing.moored, false, "cast off");
+    assert.ok(Math.hypot(sailing.worldX - moored.worldX, sailing.worldY - moored.worldY) > 2, "the boat sails");
+    assert.equal(await page.eval(`state.warpButtonRect`), null, "no warp-drive button on a boat");
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});

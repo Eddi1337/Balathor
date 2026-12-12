@@ -8396,20 +8396,26 @@ function resolveShipLaunchPort(player, message = {}) {
   const ty = Number(message.y);
   const aimX = Number.isFinite(tx) ? tx : player.x;
   const aimY = Number.isFinite(ty) ? ty : player.y;
-  const port = findNearestDockPort(aimX, aimY, 14);
+  // A port's mooring point can be far out from its pier: at Port Bilgewater the boat moors 18
+  // tiles from the terminal, so terminal buttons (which send the terminal's position) and players
+  // standing at the terminal were always "not nearby". Measure to the nearest of the mooring
+  // point, the plank and the terminal.
+  const port = findNearestDockPort(aimX, aimY, 14) || findNearestDockPort(aimX, aimY, 32);
   if (!port) {
     return null;
   }
-
-  if (Number.isFinite(tx) && Number.isFinite(ty)) {
-    const clickDist = Math.hypot(tx - port.x, ty - port.y);
-    if (clickDist > 10.5) {
-      return null;
+  const reach = (x, y) => {
+    let best = Math.hypot(x - port.x, y - port.y);
+    for (const [px, py] of [[port.plankX, port.plankY], [port.terminalX, port.terminalY]]) {
+      if (Number.isFinite(px) && Number.isFinite(py)) best = Math.min(best, Math.hypot(x - px, y - py));
     }
-  }
+    return best;
+  };
 
-  const dist = Math.hypot(player.x - port.x, player.y - port.y);
-  if (dist > SHIP_DOCK_RADIUS + 10) {
+  if (Number.isFinite(tx) && Number.isFinite(ty) && reach(tx, ty) > 10.5) {
+    return null;
+  }
+  if (reach(player.x, player.y) > SHIP_DOCK_RADIUS + 10) {
     return null;
   }
 
