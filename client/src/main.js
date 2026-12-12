@@ -1685,6 +1685,7 @@ function handleServerMessage(message) {
   if (message.type === "welcome") {
     state.selfId = message.selfId;
     state.joined = true;
+    lastSentInputJson = ""; // fresh connection: send current input immediately
     state._reconnectAttempt = 0;
     clearTimeout(state._reconnectTimer);
     setWorldTheme(message.theme);
@@ -5187,11 +5188,21 @@ function isTextEntryTarget(target) {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 }
 
+// Input is sent when it changes (the socket is reliable and ordered), plus a once-a-second
+// resend as a safety net. It used to go out 30x/second per player even while idle.
+let lastSentInputJson = "";
+let lastSentInputAt = 0;
 function sendInput() {
   if (!state.joined) {
     return;
   }
-
+  const json = JSON.stringify(state.input);
+  const now = performance.now();
+  if (json === lastSentInputJson && now - lastSentInputAt < 1000) {
+    return;
+  }
+  lastSentInputJson = json;
+  lastSentInputAt = now;
   send({
     type: "input",
     seq: state.inputSeq++,

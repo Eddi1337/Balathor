@@ -4,7 +4,7 @@
   "private": true,
   "description": "Authoritative server and sprite-canvas client prototype for Balathor.",
   "scripts": {
-    "test": "npm run check:syntax && npm run smoke && npm run test:ui && npm run test:mobile",
+    "test": "npm run check:syntax && npm run smoke && npm run test:ui && npm run test:mobile && npm run test:sailing && npm run test:play",
     "check:syntax": "find client server tools tests -path 'client/desktop' -prune -o -type f \\( -name '*.js' -o -name '*.mjs' \\) -print0 | xargs -0 -n1 node --check",
     "dev": "node tools/dev.js",
     "server": "node server/src/index.js",
@@ -12,6 +12,8 @@
     "smoke": "node tests/smoke.mjs",
     "test:ui": "node --test tests/ui-local.mjs",
     "test:mobile": "node --test tests/mobile-touch.mjs",
+    "test:sailing": "node tests/sailing.mjs",
+    "test:play": "node --test --test-concurrency=4 tests/play/",
     "stress": "node tools/stress.mjs",
     "generate:sci-fi-station": "node tools/generateSciFiStation.mjs",
     "stress:remote": "node tools/stress.mjs --url wss://balathor.click/ws",

@@ -223,6 +223,20 @@ To test a local development server instead, start it first with `npm run server`
 npm run stress -- --url ws://127.0.0.1:8080/ws --clients 100 --duration 60
 ```
 
+## Moderators
+
+Moderator accounts (teleport, world time, unlimited gold) are configured with the `MOD_ACCOUNTS` environment variable, never in code:
+
+```bash
+MOD_ACCOUNTS='mod_ed:a-long-secret-password:ed' npm run server
+```
+
+In production put `BALATHOR_MOD_ACCOUNTS=...` in `/root/balathor/.env` on the host; the compose file passes it through. Accounts not listed lose moderator powers on the next start.
+
+## Tests
+
+`npm test` runs syntax checks, the smoke test, UI/mobile unit tests, the sailing test and the play-test suite (`tests/play/`): bots that play the real protocol through every world, fuzzing and crash regressions, server load/idle checks, and headless-Chrome tests of the real client. Browser tests use a local Chrome/Chromium (or `BALATHOR_CHROME`) and are skipped when none is installed.
+
 ## Idle Mode
 
 When nobody is connected the server goes fully to sleep: the simulation clock stops (no timers or polling), and it restarts the moment a player connects. After 5 minutes asleep it also drops the chunk cache; chunk worker threads only run while chunks are being generated. Tunables: `IDLE_RELEASE_MS` (default 300000) and `CHUNK_WORKER_IDLE_MS` (default 60000). Container healthchecks use busybox `wget` once a minute instead of spawning `node`.

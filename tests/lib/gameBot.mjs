@@ -8,8 +8,60 @@ import os from "node:os";
 import fs from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const world = createRequire(import.meta.url)(path.join(ROOT, "server/src/world.js"));
+
+/**
+ * A* over tile centres using the server's own collision check. Returns a list of
+ * waypoints (tile centres) from start to goal, or null if unreachable within maxNodes.
+ */
+export function findPath(from, to, { maxNodes = 40000 } = {}) {
+  const sx = Math.floor(from.x);
+  const sy = Math.floor(from.y);
+  const gx = Math.floor(to.x);
+  const gy = Math.floor(to.y);
+  const key = (x, y) => `${x},${y}`;
+  const open = new Map([[key(sx, sy), { x: sx, y: sy, g: 0, f: Math.hypot(gx - sx, gy - sy), parent: null }]]);
+  const closed = new Map();
+  const blockedCache = new Map();
+  const blocked = (x, y) => {
+    const k = key(x, y);
+    // Portals count as walls so a path never teleports the bot somewhere unexpected.
+    if (!blockedCache.has(k)) blockedCache.set(k, world.isBlockedCircle(x + 0.5, y + 0.5) || Boolean(world.getPortalAt(x + 0.5, y + 0.5)));
+    return blockedCache.get(k);
+  };
+  let expanded = 0;
+  while (open.size && expanded < maxNodes) {
+    let best = null;
+    for (const node of open.values()) if (!best || node.f < best.f) best = node;
+    open.delete(key(best.x, best.y));
+    closed.set(key(best.x, best.y), best);
+    expanded += 1;
+    if (Math.abs(best.x - gx) <= 0 && Math.abs(best.y - gy) <= 0) {
+      const path = [];
+      for (let n = best; n; n = n.parent) path.unshift({ x: n.x + 0.5, y: n.y + 0.5 });
+      path[path.length - 1] = { x: to.x, y: to.y };
+      return path;
+    }
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const nx = best.x + dx;
+      const ny = best.y + dy;
+      const k = key(nx, ny);
+      if (closed.has(k)) continue;
+      const isGoal = nx === gx && ny === gy;
+      if (!isGoal && blocked(nx, ny)) continue;
+      if (dx && dy && (blocked(best.x + dx, best.y) || blocked(best.x, best.y + dy))) continue;
+      const g = best.g + (dx && dy ? Math.SQRT2 : 1);
+      const existing = open.get(k);
+      if (!existing || g < existing.g) {
+        open.set(k, { x: nx, y: ny, g, f: g + Math.hypot(gx - nx, gy - ny), parent: best });
+      }
+    }
+  }
+  return null;
+}
 
 export async function freePort() {
   return new Promise((resolve, reject) => {
@@ -177,6 +229,7 @@ export class GameBot {
       if (this.self && Number.isFinite(msg.x)) {
         this.self.x = msg.x;
         this.self.y = msg.y;
+        this.sendView(); // like the real client: the server culls what it sends by view
       }
     } else if (msg.type === "serverMessage") {
       this.serverMessages.push(msg);
@@ -258,7 +311,7 @@ export class GameBot {
     return this;
   }
 
-  async login(username = this.username, password = this.password) {
+  async login(username = this.username, password = this.password, { classId = "knight" } = {}) {
     this.username = username;
     this.password = password;
     await this.connect();
@@ -274,7 +327,7 @@ export class GameBot {
     this.send({
       type: "hello",
       name: username,
-      classId: "knight",
+      classId,
       torsoStyle: "tunic",
       weaponStyle: "plain",
       torsoColor: "#4a90d9",
@@ -345,6 +398,20 @@ export class GameBot {
     }
     this.stop();
     await delay(100);
+    return Math.hypot(x - this.self.x, y - this.self.y);
+  }
+
+  /** Walk to (x, y) along an A* path around walls. Returns the remaining distance. */
+  async pathTo(x, y, { tolerance = 0.6, timeout = 40000, until } = {}) {
+    const end = Date.now() + timeout;
+    const path = findPath(this.self, { x, y });
+    if (!path) throw new Error(`${this.username}: no path from ${this.self.x.toFixed(1)},${this.self.y.toFixed(1)} to ${x},${y}`);
+    for (const [i, wp] of path.entries()) {
+      if (until?.() || Date.now() > end) break;
+      const last = i === path.length - 1;
+      if (!last && i % 2 === 1) continue; // every other waypoint is plenty for smooth steering
+      await this.walkTo(wp.x, wp.y, { tolerance: last ? tolerance : 0.45, timeout: Math.max(500, end - Date.now()), until });
+    }
     return Math.hypot(x - this.self.x, y - this.self.y);
   }
 

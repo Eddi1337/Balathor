@@ -5736,6 +5736,22 @@ function updateNauticalShipPhysics(ownerClient, ship, dt, aboardShipClients) {
   }
 }
 
+const TOWN_PRESENCE_RADIUS = 260;
+/** Which areas currently have at least one logged-in player (cheap: one pass over clients). */
+function computeWorldPresence() {
+  let nearTown = false;
+  let scifi = false;
+  for (const client of clients.values()) {
+    const p = client.player;
+    if (!p) continue;
+    const world = worldForPosition(p.x, p.y);
+    if (world === "fantasy" && Math.abs(p.x) < TOWN_PRESENCE_RADIUS && Math.abs(p.y) < TOWN_PRESENCE_RADIUS) nearTown = true;
+    else if (world === "scifi") scifi = true;
+    if (nearTown && scifi) break;
+  }
+  return { nearTown, scifi };
+}
+
 function simulate() {
   disconnectIdleClients(Date.now());
   if (clients.size === 0) {
@@ -6166,18 +6182,26 @@ function simulate() {
     updateMobs(aiDt, computeMobActivationBoundsArray());
     perfAcc.mobs += Number(process.hrtime.bigint() - _pt) / 1e3;
 
-    _pt = process.hrtime.bigint();
-    processTownArrowSupply(Date.now(), aiDt);
-    perfAcc.archerSupply += Number(process.hrtime.bigint() - _pt) / 1e3;
+    // Town wall archers/guards and station turrets only matter while someone is there
+    // to see them; skip them when every player is in another world.
+    const presence = computeWorldPresence();
 
-    _pt = process.hrtime.bigint();
-    processGatekeeperArchers(Date.now());
-    processSwordGuards(Date.now(), aiDt);
-    perfAcc.archers += Number(process.hrtime.bigint() - _pt) / 1e3;
+    if (presence.nearTown) {
+      _pt = process.hrtime.bigint();
+      processTownArrowSupply(Date.now(), aiDt);
+      perfAcc.archerSupply += Number(process.hrtime.bigint() - _pt) / 1e3;
 
-    _pt = process.hrtime.bigint();
-    processStationDefenses(Date.now());
-    perfAcc.defenses += Number(process.hrtime.bigint() - _pt) / 1e3;
+      _pt = process.hrtime.bigint();
+      processGatekeeperArchers(Date.now());
+      processSwordGuards(Date.now(), aiDt);
+      perfAcc.archers += Number(process.hrtime.bigint() - _pt) / 1e3;
+    }
+
+    if (presence.scifi) {
+      _pt = process.hrtime.bigint();
+      processStationDefenses(Date.now());
+      perfAcc.defenses += Number(process.hrtime.bigint() - _pt) / 1e3;
+    }
 
     _pt = process.hrtime.bigint();
     processSciFiEncounters(Date.now());
@@ -6955,6 +6979,28 @@ function repairOceanusFootLanding(client) {
   return true;
 }
 
+/**
+ * Arrival spot for a portal: 3.2 tiles south of the target (the usual "step out of the
+ * gate"), or the nearest open tile around it if that lands in a wall or on a portal.
+ */
+function findOpenPortalArrival(targetX, targetY) {
+  const preferred = [[0, 3.2], [0, -3.2], [3.2, 0], [-3.2, 0], [2.4, 2.4], [-2.4, 2.4], [2.4, -2.4], [-2.4, -2.4]];
+  for (const [dx, dy] of preferred) {
+    const x = targetX + dx;
+    const y = targetY + dy;
+    if (!isBlockedCircle(x, y) && !getPortalAt(x, y)) return { x, y };
+  }
+  for (let r = 4; r <= 10; r += 1) {
+    for (let i = 0; i < 16; i += 1) {
+      const a = (i / 16) * Math.PI * 2;
+      const x = targetX + Math.cos(a) * r;
+      const y = targetY + Math.sin(a) * r;
+      if (!isBlockedCircle(x, y) && !getPortalAt(x, y)) return { x, y };
+    }
+  }
+  return { x: targetX, y: targetY + 3.2 };
+}
+
 function handlePortalTravel(client) {
   const now = Date.now();
   if (now - client.lastPortalAt < PORTAL_COOLDOWN_MS) {
@@ -6967,8 +7013,9 @@ function handlePortalTravel(client) {
   }
 
   client.lastPortalAt = now;
-  client.player.x = portal.targetX;
-  client.player.y = portal.targetY + 3.2;
+  const arrival = findOpenPortalArrival(portal.targetX, portal.targetY);
+  client.player.x = arrival.x;
+  client.player.y = arrival.y;
   client.player.moving = false;
   dismountPlayer(client.player);
   if (client.player.ship && !isShipNavTheme(getWorldThemeAt(client.player.x, client.player.y))) {
@@ -8147,8 +8194,9 @@ function handleModTeleport(client, message) {
     return;
   }
 
-  const x = clampNumber(message.x, -10000, 10000, null);
-  const y = clampNumber(message.y, -10000, 10000, null);
+  // Wide enough for every world (the ocean sits near x=-43000, planets near x=12000).
+  const x = clampNumber(message.x, -300000, 300000, null);
+  const y = clampNumber(message.y, -300000, 300000, null);
   if (x === null || y === null) {
     return;
   }
@@ -9623,8 +9671,9 @@ function boardPlayerOntoCurrentShip(player) {
 function teleportPlayerToPortal(client, portal) {
   const player = client.player;
   if (!player) return;
-  player.x = portal.targetX;
-  player.y = portal.targetY + 3.2;
+  const arrival = findOpenPortalArrival(portal.targetX, portal.targetY);
+  player.x = arrival.x;
+  player.y = arrival.y;
   player.moving = false;
   if (portal.kind === "planet_return" && player.ship) {
     boardPlayerOntoCurrentShip(player);

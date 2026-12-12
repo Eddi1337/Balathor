@@ -526,6 +526,8 @@ function hubNavTileAtWorld(wx, wy, navSet) {
   return nearestHubNavTile(wx, wy, navSet);
 }
 
+const HUB_NAV_FAILED_PATH_RETRY_MS = 3000;
+
 function invalidateNpcHubRoadPath(npc) {
   npc._hubPathGoalKey = null;
   npc._hubTilePath = null;
@@ -534,45 +536,62 @@ function invalidateNpcHubRoadPath(npc) {
 /**
  * Shortest cardinal path along `HUB_NAV_PATH_KEYS` (road mask). Returns tile centres to visit after the current tile.
  */
+/** Numeric tile key (town coordinates stay far inside +-32768). */
+function hubNumKey(tx, ty) {
+  return ((tx + 32768) << 16) | (ty + 32768);
+}
+
+/** navSet (string keys) -> Set of numeric keys, built once per nav set. */
+const hubNumericNavCache = new WeakMap();
+function hubNumericNav(navSet) {
+  let numeric = hubNumericNavCache.get(navSet);
+  if (!numeric || numeric.sourceSize !== navSet.size) {
+    numeric = new Set();
+    for (const key of navSet) {
+      const comma = key.indexOf(",");
+      numeric.add(hubNumKey(Number(key.slice(0, comma)), Number(key.slice(comma + 1))));
+    }
+    numeric.sourceSize = navSet.size;
+    hubNumericNavCache.set(navSet, numeric);
+  }
+  return numeric;
+}
+
 function hubNavShortestPath(startTx, startTy, goalTx, goalTy, navSet) {
-  const sk = `${startTx},${startTy}`;
-  const gk = `${goalTx},${goalTy}`;
-  if (!navSet.has(sk) || !navSet.has(gk)) {
+  const nav = hubNumericNav(navSet);
+  const sk = hubNumKey(startTx, startTy);
+  const gk = hubNumKey(goalTx, goalTy);
+  if (!nav.has(sk) || !nav.has(gk)) {
     return null;
   }
   if (sk === gk) {
     return [];
   }
-  const q = [[startTx, startTy]];
-  const prev = new Map([[sk, null]]);
-  const neigh = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1]
-  ];
-  for (let qi = 0; qi < q.length && prev.size < HUB_NAV_PATH_BFS_CAP; qi += 1) {
-    const [x, y] = q[qi];
-    for (const [dx, dy] of neigh) {
-      const nx = x + dx;
-      const ny = y + dy;
-      const nk = `${nx},${ny}`;
-      if (!navSet.has(nk) || prev.has(nk)) {
+  const qx = [startTx];
+  const qy = [startTy];
+  const prev = new Map([[sk, -1]]);
+  for (let qi = 0; qi < qx.length && prev.size < HUB_NAV_PATH_BFS_CAP; qi += 1) {
+    const x = qx[qi];
+    const y = qy[qi];
+    const here = hubNumKey(x, y);
+    for (let d = 0; d < 4; d += 1) {
+      const nx = d === 0 ? x + 1 : d === 1 ? x - 1 : x;
+      const ny = d === 2 ? y + 1 : d === 3 ? y - 1 : y;
+      const nk = hubNumKey(nx, ny);
+      if (!nav.has(nk) || prev.has(nk)) {
         continue;
       }
-      prev.set(nk, `${x},${y}`);
+      prev.set(nk, here);
       if (nk === gk) {
         const out = [];
-        let cur = gk;
-        while (cur && cur !== sk) {
-          const [cx, cy] = cur.split(",").map(Number);
-          out.push({ tx: cx, ty: cy });
-          cur = prev.get(cur);
+        for (let cur = gk; cur !== sk && cur !== -1; cur = prev.get(cur)) {
+          out.push({ tx: (cur >>> 16) - 32768, ty: (cur & 0xffff) - 32768 });
         }
         out.reverse();
         return out;
       }
-      q.push([nx, ny]);
+      qx.push(nx);
+      qy.push(ny);
     }
   }
   return null;
@@ -594,30 +613,41 @@ function ensureNpcHubTilePath(npc, navSet) {
     return null;
   }
 
+  // A goal the road graph cannot reach is remembered for a while instead of re-running
+  // the whole BFS every tick (that alone was most of the server's NPC cost).
+  const now = Date.now();
+  const startKey = `${startTile.tx},${startTile.ty}`;
+  if (npc._hubPathFailKey === `${startKey}>${goalKey}` && now < (npc._hubPathRetryAt || 0)) {
+    return null;
+  }
+  const recompute = () => {
+    const found = hubNavShortestPath(startTile.tx, startTile.ty, goalTile.tx, goalTile.ty, navSet);
+    if (!found) {
+      invalidateNpcHubRoadPath(npc);
+      npc._hubPathFailKey = `${startKey}>${goalKey}`;
+      npc._hubPathRetryAt = now + HUB_NAV_FAILED_PATH_RETRY_MS;
+      return null;
+    }
+    npc._hubPathFailKey = null;
+    npc._hubPathGoalKey = goalKey;
+    npc._hubTilePath = found;
+    return found;
+  };
+
   let path = npc._hubTilePath;
   const goalMismatch = npc._hubPathGoalKey !== goalKey;
   if (goalMismatch || !Array.isArray(path)) {
-    path = hubNavShortestPath(startTile.tx, startTile.ty, goalTile.tx, goalTile.ty, navSet);
-    if (!path) {
-      invalidateNpcHubRoadPath(npc);
-      return null;
-    }
-    npc._hubPathGoalKey = goalKey;
-    npc._hubTilePath = path;
-    return path;
+    return recompute();
   }
 
   if (path.length > 0) {
     const next = path[0];
     const manh =
       Math.abs(startTile.tx - next.tx) + Math.abs(startTile.ty - next.ty);
-    if (manh !== 1) {
-      path = hubNavShortestPath(startTile.tx, startTile.ty, goalTile.tx, goalTile.ty, navSet);
-      if (!path) {
-        invalidateNpcHubRoadPath(npc);
-        return null;
-      }
-      npc._hubTilePath = path;
+    // manh 0: already on the next tile, still walking to its centre (normal).
+    // manh 1: next tile is adjacent (normal). Only a jump off the path needs a repath.
+    if (manh > 1) {
+      return recompute();
     }
   }
   return npc._hubTilePath;

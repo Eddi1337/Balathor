@@ -1,0 +1,219 @@
+// Real client in headless Chrome: UI flow, keyboard play, every world renders without errors.
+// Skips (does not fail) when no Chrome/Chromium is installed.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { startServer, startClient } from "../lib/gameBot.mjs";
+import { launchBrowser, findChrome } from "../lib/browser.mjs";
+
+const chrome = findChrome();
+const skip = chrome ? false : "no Chrome/Chromium found (set BALATHOR_CHROME)";
+
+async function withGame(fn, { width = 1280, height = 800 } = {}) {
+  const server = await startServer();
+  const client = await startClient(server.url);
+  const browser = await launchBrowser({ width, height });
+  const page = await browser.newPage();
+  try {
+    await page.goto(client.url);
+    await page.eval(`(() => {
+      window.__frames = 0;
+      const raf = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (cb) => raf((t) => { window.__frames++; cb(t); });
+      return true;
+    })()`);
+    await fn({ page, server });
+    const errors = server.errors();
+    assert.deepEqual(errors, [], "server logged no errors");
+  } finally {
+    page.close();
+    await browser.close();
+    await client.stop();
+    await server.stop();
+  }
+}
+
+async function loginThroughUi(page, { username, password, create = false, classId = "ranger" }) {
+  await page.waitFor(`!document.getElementById("accountForm").classList.contains("hidden")`, { label: "account form" });
+  await page.eval(`(() => {
+    document.getElementById("usernameInput").value = ${JSON.stringify(username)};
+    document.getElementById("passwordInput").value = ${JSON.stringify(password)};
+    document.getElementById(${JSON.stringify(create ? "createAccountButton" : "loginButton")}).click();
+    return true;
+  })()`);
+  await page.waitFor(`!document.getElementById("characterForm").classList.contains("hidden") || state.selfId != null`, { label: "character form or world" });
+  if (await page.eval(`state.selfId == null`)) {
+    await page.eval(`(() => {
+      const radio = document.querySelector('input[name="classId"][value=${JSON.stringify(classId)}]') || document.querySelector('[data-class-id=${JSON.stringify(classId)}]');
+      if (radio) radio.click();
+      document.getElementById("playButton").click();
+      return true;
+    })()`);
+  }
+  await page.waitFor(`state.selfId != null && state.players.get(state.selfId) && state.chunks.size > 0`, { label: "in the world with terrain", timeout: 15000 });
+}
+
+const selfPos = (page) => page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x, y: p.y, theme: state.worldTheme }; })()`);
+
+async function fps(page, ms = 1500) {
+  const a = await page.eval("window.__frames");
+  await delay(ms);
+  const b = await page.eval("window.__frames");
+  return ((b - a) * 1000) / ms;
+}
+
+/** Luminance stats of the game canvas: catches blank, black or single-colour screens. */
+function canvasStats(page) {
+  return page.eval(`(() => {
+    const c = document.querySelector("canvas");
+    const ctx = c.getContext("2d");
+    const { data } = ctx.getImageData(0, 0, c.width, c.height);
+    let sum = 0, sumSq = 0, n = 0;
+    const buckets = new Map();
+    for (let i = 0; i < data.length; i += 4 * 97) {
+      const l = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      sum += l; sumSq += l * l; n++;
+      const key = (data[i] >> 4) + "," + (data[i + 1] >> 4) + "," + (data[i + 2] >> 4);
+      buckets.set(key, (buckets.get(key) || 0) + 1);
+    }
+    const mean = sum / n;
+    const top = Math.max(...buckets.values()) / n;
+    // Edge density over the world area (HUD corners excluded): tiled floors, walls and props
+    // have many sharp neighbour-pixel changes; a flat overlay hiding the world has few.
+    let edges = 0, pairs = 0;
+    const lum = (i) => 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    for (let y = Math.floor(c.height * 0.1); y < c.height * 0.75; y += 6) {
+      for (let x = Math.floor(c.width * 0.1); x < c.width * 0.85; x += 1) {
+        const i = (y * c.width + x) * 4;
+        if (Math.abs(lum(i) - lum(i + 4)) > 14) edges++;
+        pairs++;
+      }
+    }
+    return { mean, std: Math.sqrt(Math.max(0, sumSq / n - mean * mean)), dominantColourShare: top, edgeDensity: edges / pairs };
+  })()`);
+}
+
+async function travelTo(page, x, y) {
+  await page.eval(`send({ type: "modTeleport", x: ${x}, y: ${y} }); true`);
+  await page.waitFor(`(() => { const p = state.players.get(state.selfId); return Math.hypot(p.x - ${x}, p.y - ${y}) < 3; })()`, { label: `arrive at ${x},${y}` });
+}
+
+async function walkThroughPortal(page, approach, keyName, code, expectTheme) {
+  await travelTo(page, approach.x, approach.y);
+  await delay(1200);
+  await page.holdKey(keyName, 1400, code);
+  await page.waitFor(`state.worldTheme === ${JSON.stringify(expectTheme)}`, { label: `theme ${expectTheme}`, timeout: 8000 });
+  await page.waitFor(`state.chunks.size > 0`, { label: "terrain after portal" });
+  await delay(1200);
+}
+
+test("new player signs up through the UI, creates a character and walks with the keyboard", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: `ui${Date.now() % 100000}`, password: "ui-password-1", create: true });
+    const start = await selfPos(page);
+    await page.holdKey("d", 700, "KeyD");
+    await delay(200);
+    const afterRight = await selfPos(page);
+    assert.ok(afterRight.x > start.x + 1, `D walks right (${start.x} -> ${afterRight.x})`);
+    await page.holdKey("s", 600, "KeyS");
+    await delay(200);
+    assert.ok((await selfPos(page)).y > afterRight.y + 0.8, "S walks down");
+    assert.ok((await fps(page)) >= 20, "renders at a playable frame rate");
+    const stats = await canvasStats(page);
+    assert.ok(stats.std > 12 && stats.dominantColourShare < 0.6, `town renders detail (${JSON.stringify(stats)})`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});
+
+test("every world renders properly in the real client: town, space station, planet, ocean", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const results = {};
+    // Space: walk into the stargate from just south of it.
+    await walkThroughPortal(page, { x: 20, y: 2.6 }, "w", "KeyW", "sci-fi");
+    results.station = { fps: await fps(page), ...(await canvasStats(page)) };
+    // Planet surface.
+    await page.eval(`send({ type: "travelToPlanet", planetId: "planet_rust" }); true`);
+    await page.waitFor(`state.worldTheme === "alien" || state.worldTheme === "sci-fi"`, { label: "planet theme" });
+    await delay(1500);
+    results.planet = { fps: await fps(page), ...(await canvasStats(page)) };
+    // Ocean: through the seafarer cave.
+    await walkThroughPortal(page, { x: -20, y: 2.6 }, "w", "KeyW", "nautical");
+    results.ocean = { fps: await fps(page), ...(await canvasStats(page)) };
+    await page.holdKey("d", 600, "KeyD");
+    // Back to town.
+    await page.eval(`send({ type: "home" }); true`);
+    await page.waitFor(`state.worldTheme === "fantasy"`, { label: "home" });
+    await delay(1200);
+    results.town = { fps: await fps(page), ...(await canvasStats(page)) };
+    if (process.env.PRINT_RENDER_STATS) console.log("RENDER", JSON.stringify(results));
+    for (const [name, r] of Object.entries(results)) {
+      assert.ok(r.fps >= 20, `${name}: playable frame rate (${r.fps.toFixed(1)} fps)`);
+      assert.ok(r.std > 10, `${name}: screen has visible detail, not a flat fill (std ${r.std.toFixed(1)})`);
+      assert.ok(r.dominantColourShare < 0.65, `${name}: not dominated by one colour (${(r.dominantColourShare * 100).toFixed(0)}%)`);
+      assert.ok(r.mean > 25, `${name}: not a black screen (mean luminance ${r.mean.toFixed(1)})`);
+    }
+    // Calibrated against a healthy run (station 0.165, town 0.09, ocean 0.07, planet 0.017) and
+    // the old bug where an overlay hid the whole station floor (station 0.027).
+    const minEdges = { station: 0.08, town: 0.04, ocean: 0.03, planet: 0.008 };
+    for (const [name, min] of Object.entries(minEdges)) {
+      assert.ok(results[name].edgeDensity >= min, `${name}: world detail is visible, not hidden under an overlay (edge density ${results[name].edgeDensity.toFixed(3)} < ${min})`);
+    }
+    assert.deepEqual(page.errors(), [], "no console errors in any world");
+  });
+});
+
+test("a draw error costs one frame, not the whole game", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: `fr${Date.now() % 100000}`, password: "ui-password-1", create: true });
+    // Make one draw routine throw for a moment, then restore it.
+    await page.eval(`(() => { window.__origDraw = drawPortals; drawPortals = () => { throw new Error("injected draw failure"); }; return true; })()`);
+    await delay(400);
+    await page.eval(`(() => { drawPortals = window.__origDraw; return true; })()`);
+    assert.ok((await fps(page)) >= 20, "render loop kept running after draw exceptions");
+    const pos = await selfPos(page);
+    await page.holdKey("d", 600, "KeyD");
+    await delay(200);
+    assert.ok((await selfPos(page)).x > pos.x + 0.8, "still playable");
+    const unexpected = page.errors().filter((e) => !e.includes("injected draw failure"));
+    assert.deepEqual(unexpected, []);
+  });
+});
+
+test("session takeover: the old window shows a message and does not fight back", { skip }, async () => {
+  await withGame(async ({ page, server }) => {
+    const username = `tk${Date.now() % 100000}`;
+    await loginThroughUi(page, { username, password: "ui-password-1", create: true });
+    const { GameBot } = await import("../lib/gameBot.mjs");
+    const other = await new GameBot(server.url).login(username, "ui-password-1");
+    await page.waitFor(`!state.connected`, { label: "old window disconnected" });
+    await delay(3000);
+    assert.equal(await page.eval(`state.connected`), false, "old window did not auto-reconnect and kick the new one");
+    assert.equal(other.closed, false, "new session survives");
+    assert.equal((await server.health()).players, 1);
+    other.close();
+  });
+});
+
+test("mobile layout: joystick moves the player on a phone-sized screen", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.goto(await page.eval("location.href"));
+    await loginThroughUi(page, { username: `mb${Date.now() % 100000}`, password: "ui-password-1", create: true });
+    const start = await selfPos(page);
+    const rect = await page.eval(`(() => { const el = document.querySelector("#mobileJoystickCanvas, #mobileControls canvas, .joystick, #joystick"); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width }; })()`);
+    assert.ok(rect, "joystick is on screen");
+    const point = (x, y) => [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 }];
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(rect.x, rect.y) });
+    for (let i = 1; i <= 6; i += 1) {
+      await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(rect.x + (rect.w * 0.4 * i) / 6, rect.y) });
+      await delay(30);
+    }
+    await delay(800);
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await delay(200);
+    assert.ok((await selfPos(page)).x > start.x + 0.8, "dragging the joystick right walks right");
+    assert.deepEqual(page.errors(), [], "no console errors on mobile");
+  });
+});
