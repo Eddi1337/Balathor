@@ -732,3 +732,32 @@ test("trading: an item for gold goes through, and a bait-and-switch after lockin
     buyer.close();
   });
 });
+
+test("party: joining works, far-away members are not dragged into a dungeon, home recall leaves it", async () => {
+  await withServer(async (server) => {
+    const entrance = groupDungeonsModule.GROUP_DUNGEON_ENTRANCES[1];
+    const leader = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const friend = await new GameBot(server.url).createCharacter();
+    await leader.modTeleport(friend.self.x + 1.5, friend.self.y);
+    await delay(300);
+    friend.send({ type: "partyJoin", targetPlayerId: leader.selfId });
+    await friend.waitUntil(() => friend.messages.findLast((m) => m.type === "snapshot")?.party?.members?.length === 2, { label: "party of two" });
+    // The leader walks the party over: the friend cannot teleport, so the leader enters next to them.
+    // Group pull works within the pull radius of the confirming player.
+    const m0 = leader.messages.length;
+    leader.send({ type: "modTeleport", x: entrance.x, y: entrance.y + 2 });
+    await delay(300);
+    // Friend is far away: entering pulls only nearby members, so the leader goes in alone.
+    leader.send({ type: "interact" });
+    const offer = await leader.waitForMessage((m) => m.type === "groupDungeonOffer", { label: "offer", from: m0 });
+    leader.send({ type: "groupDungeonConfirm", dungeonId: offer.dungeonId });
+    const entered = await leader.waitForMessage((m) => m.type === "groupDungeonEntered", { label: "entered", from: m0 });
+    assert.equal(entered.partySize, 1, "a far-away party member is not dragged in");
+    assert.equal(groupDungeonsModule.pointInsideGroupDungeon(friend.self.x, friend.self.y), false);
+    leader.send({ type: "home" });
+    await leader.waitUntil(() => !groupDungeonsModule.pointInsideGroupDungeon(leader.self.x, leader.self.y), { label: "home recall leaves the dungeon" });
+    assert.deepEqual(server.errors(), []);
+    leader.close();
+    friend.close();
+  });
+});
