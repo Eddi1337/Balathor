@@ -10560,7 +10560,9 @@ function handleInteract(client, message = {}) {
   // Ship-only minigames (the asteroid lane) are started from the cockpit: E there used to
   // dock the ship instead, so the lane could never be flown.
   if (client.player.ship?.boarded) {
-    const flightSite = minigames?.findSiteNear(client.player, message);
+    // A ship is several tiles across: give flight sites a ship-sized reach, or a pilot hovering
+    // beside the beacon fell through to "dock at the nearest hangar".
+    const flightSite = minigames?.findSiteNear(client.player, message, { extraReach: 3 });
     if (flightSite?.gameId === "asteroid" && minigames.handleInteract(client, flightSite)) {
       return;
     }

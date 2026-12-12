@@ -162,12 +162,14 @@ test("the asteroid lane starts from the cockpit and pays out after the three bea
   await withServer(async (server) => {
     const bot = await new GameBot(server.url).createCharacter();
     await boardStarterShip(bot);
-    assert.ok((await flyTo(bot, 2000, -40)) < 3, "flew to the lane beacon");
+    // Hover beside the beacon (a ship is several tiles across), not exactly on it: E used to
+    // dock at the nearest hangar unless the cockpit was within ~3 tiles of the beacon.
+    assert.ok((await flyTo(bot, 2000, -44, { radius: 1 })) < 1.5, "flew beside the lane beacon");
     let m0 = bot.messages.length;
     bot.send({ type: "interact" });
     await bot.waitForMessage((m) => m.type === "minigameState" && m.gameId === "asteroid" || m.type === "serverMessage", { label: "lane starts", from: m0 });
     assert.equal(bot.self.ship?.boarded, true, "pressing E at the beacon does not dock the ship");
-    assert.ok(bot.messages.slice(m0).some((m) => m.type === "minigameState"), "asteroid lane started");
+    assert.ok(bot.messages.slice(m0).some((m) => m.type === "minigameState"), `asteroid lane started (${JSON.stringify(bot.messages.slice(m0).filter((m) => m.type !== "snapshot").map((m) => m.message || m.type))}) at ${bot.self.x.toFixed(1)},${bot.self.y.toFixed(1)}`);
     const gold0 = bot.self.gold;
     m0 = bot.messages.length;
     for (const [x, y] of [[2008, -28], [2036, -52], [2068, -24]]) {

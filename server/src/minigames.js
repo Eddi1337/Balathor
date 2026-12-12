@@ -96,7 +96,7 @@ function playerWorldId(player) {
   return deps.worldForPosition(player.x, player.y);
 }
 
-function findMinigameSiteNearForPlayer(player, message = {}) {
+function findMinigameSiteNearForPlayer(player, message = {}, { extraReach = 0 } = {}) {
   const worldId = playerWorldId(player);
   const tx = Number(message.x);
   const ty = Number(message.y);
@@ -106,7 +106,7 @@ function findMinigameSiteNearForPlayer(player, message = {}) {
       return clickHit;
     }
   }
-  return findMinigameSiteNear(player.x, player.y, SITE_REACH + 0.8, worldId);
+  return findMinigameSiteNear(player.x, player.y, SITE_REACH + 0.8 + extraReach, worldId);
 }
 
 function handleInteract(client, site) {
