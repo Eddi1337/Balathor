@@ -111,11 +111,21 @@ test("wrong password and duplicate accounts are rejected", async () => {
     const intruder = new GameBot(server.url);
     await intruder.connect();
     intruder.send({ type: "auth", action: "login", username: bot.username, password: "wrong-password-1" });
-    await intruder.waitForMessage((m) => m.type === "auth");
-    assert.equal(intruder.messages.find((m) => m.type === "auth").ok, false);
+    const wrong = await intruder.waitForMessage((m) => m.type === "auth");
+    assert.deepEqual([wrong.ok, wrong.message], [false, "auth_failed"]);
+    // Attempts closer than 500 ms apart are throttled ("auth_busy"), not checked.
+    intruder.send({ type: "auth", action: "create", username: bot.username, password: "another-password" });
+    const busy = await intruder.waitForMessage((m) => m.type === "auth", { from: intruder.messages.length });
+    assert.equal(busy.message, "auth_busy");
+    await delay(600);
     intruder.send({ type: "auth", action: "create", username: bot.username, password: "another-password" });
     await intruder.waitForMessage((m) => m.type === "auth" && m.message === "auth_exists");
-    intruder.close();
+    // Eight wrong passwords on one connection and it is dropped.
+    for (let i = 0; i < 8 && !intruder.closed; i += 1) {
+      await delay(550);
+      intruder.send({ type: "auth", action: "login", username: bot.username, password: `guess-${i}` });
+    }
+    await intruder.waitUntil(() => intruder.closed, { label: "dropped after repeated wrong passwords", timeout: 3000 });
   });
 });
 
