@@ -42,7 +42,9 @@ test("all three classes can be created and attack", async () => {
 test("player moves in all four directions at a sane speed", async () => {
   await withServer(async (server) => {
     const bot = await new GameBot(server.url).createCharacter();
-    // Open plaza east of spawn; walk a short square.
+    // New characters spawn in a ring around the hub obelisk (solid, at about 0,3): walk to the
+    // open plaza east of it first, then walk a short square.
+    await bot.pathTo(6, -2);
     for (const dir of [{ right: true }, { down: true }, { left: true }, { up: true }]) {
       const dist = await bot.walk(dir, 700);
       assert.ok(dist > 1.5, `moved ${JSON.stringify(dir)} (${dist.toFixed(2)} tiles)`);
