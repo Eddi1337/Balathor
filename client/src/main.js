@@ -22980,8 +22980,10 @@ function initDraggablePanels() {
     buyHousePanel,
     companionOfferPanel,
     document.querySelector("#progression"),
-    document.querySelector("#chat"),
-    document.querySelector("#menu")
+    document.querySelector("#chat")
+    // Not #menu: it is a full-screen overlay with the panel centred inside. Dragging it by its
+    // heading pinned the overlay's top-left and shrank it to the panel, so the panel jumped to
+    // the top of the screen mid-tap, and on phones the tap's click landed on "Log out".
   ];
   for (const panel of panels) {
     makeDraggable(panel);

@@ -450,3 +450,22 @@ test("monkey: 25 s of random keys, clicks, buttons and teleports across worlds c
     if (server?.errors) assert.deepEqual([...new Set(server.errors())], [], "no server errors");
   });
 });
+
+test("phone: tapping the menu heading neither moves the menu nor logs you out", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    await page.holdKey("Escape", 60, "Escape");
+    await page.waitFor(`state.menuOpen === true`, { label: "menu open", timeout: 3000 });
+    const box = () => page.eval(`(() => { const p = document.querySelector(".menu-panel").getBoundingClientRect(); const h = document.querySelector(".menu-head strong").getBoundingClientRect(); return { top: Math.round(p.top), hx: Math.round(h.left + 6), hy: Math.round(h.top + h.height / 2) }; })()`);
+    const before = await box();
+    // A quick real touch on the heading text (the menu used to be draggable by it: the panel
+    // jumped to the top mid-tap and the tap's click landed on "Log out").
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: before.hx, y: before.hy }] });
+    await delay(30);
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await delay(1200);
+    assert.equal(await page.eval(`state.joined`), true, "still logged in");
+    assert.equal((await box()).top, before.top, "menu panel did not move");
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { width: 390, height: 844 });
+});
