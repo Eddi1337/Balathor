@@ -446,7 +446,8 @@ const WAYPOINT_NODES = Object.freeze([
   { id: "wp_fantasy_frost",     worldId: "fantasy", name: "Frost Tundra Gate",  x: -120,   y: -280 },
   { id: "wp_fantasy_ember",     worldId: "fantasy", name: "Ember Coast Rise",   x: 340,    y: -180 },
   // Sci-Fi orbital station
-  { id: "wp_scifi_plaza",       worldId: "scifi",   name: "Ringforge Plaza",    x: 1920,   y:  -46 },
+  // Moved inside the remade (square) station; y=-46 was out in vacuum, unreachable.
+  { id: "wp_scifi_plaza",       worldId: "scifi",   name: "Ringforge Plaza",    x: 1920,   y:  -20 },
   { id: "wp_scifi_freight",     worldId: "scifi",   name: "Freight Deck",       x: 1891,   y:  -25 },
   // Planet Rust surface
   { id: "wp_planet_rust_rig",   worldId: "planet:planet_rust", name: "Rust Mining Rig", x: 9600, y: -2600 }
@@ -6980,25 +6981,31 @@ function repairOceanusFootLanding(client) {
 }
 
 /**
- * Arrival spot for a portal: 3.2 tiles south of the target (the usual "step out of the
- * gate"), or the nearest open tile around it if that lands in a wall or on a portal.
+ * Nearest open spot (not in a wall, not on a portal) to (x, y): tries `preferred` offsets
+ * first, then rings out to 10 tiles. Used for every server-side teleport destination so a
+ * badly placed target can never leave a player stuck inside a wall.
  */
-function findOpenPortalArrival(targetX, targetY) {
-  const preferred = [[0, 3.2], [0, -3.2], [3.2, 0], [-3.2, 0], [2.4, 2.4], [-2.4, 2.4], [2.4, -2.4], [-2.4, -2.4]];
+function findOpenSpotNear(x, y, preferred = [[0, 0]]) {
+  const open = (px, py) => !isBlockedCircle(px, py) && !getPortalAt(px, py);
   for (const [dx, dy] of preferred) {
-    const x = targetX + dx;
-    const y = targetY + dy;
-    if (!isBlockedCircle(x, y) && !getPortalAt(x, y)) return { x, y };
+    if (open(x + dx, y + dy)) return { x: x + dx, y: y + dy };
   }
-  for (let r = 4; r <= 10; r += 1) {
-    for (let i = 0; i < 16; i += 1) {
-      const a = (i / 16) * Math.PI * 2;
-      const x = targetX + Math.cos(a) * r;
-      const y = targetY + Math.sin(a) * r;
-      if (!isBlockedCircle(x, y) && !getPortalAt(x, y)) return { x, y };
+  for (let r = 1; r <= 10; r += 1) {
+    const steps = Math.max(8, r * 8);
+    for (let i = 0; i < steps; i += 1) {
+      const a = (i / steps) * Math.PI * 2;
+      const px = x + Math.cos(a) * r;
+      const py = y + Math.sin(a) * r;
+      if (open(px, py)) return { x: px, y: py };
     }
   }
-  return { x: targetX, y: targetY + 3.2 };
+  return { x: x + (preferred[0]?.[0] || 0), y: y + (preferred[0]?.[1] || 0) };
+}
+
+/** Portal arrival: step out 3.2 tiles south of the gate when that is open. */
+const PORTAL_ARRIVAL_OFFSETS = [[0, 3.2], [0, -3.2], [3.2, 0], [-3.2, 0], [2.4, 2.4], [-2.4, 2.4], [2.4, -2.4], [-2.4, -2.4]];
+function findOpenPortalArrival(targetX, targetY) {
+  return findOpenSpotNear(targetX, targetY, PORTAL_ARRIVAL_OFFSETS);
 }
 
 function handlePortalTravel(client) {
@@ -9565,19 +9572,24 @@ function handleTeleportMenuTravel(client, message = {}) {
     return;
   }
   if (kind === "station") {
-    // Drop the player at the main station landing terminal.
-    const landing = STARGATE_LANDING;
+    // Land just south of the return stargate, like walking through the hub gate. Landing
+    // on the gate itself (STARGATE_LANDING) fired the portal on the next tick and sent the
+    // player straight back to the fantasy hub.
+    const landing = findOpenPortalArrival(STARGATE_LANDING.x, STARGATE_LANDING.y);
     if (player.ship) {
-      // Park the ship at the player's saved dock if available, otherwise the landing pad.
+      // Park the ship at its own dock port (never on the stargate).
+      const port = sciFiDockPortById(player.ship.dockPortId) || sciFiDockPortForPlayerId(player.id);
+      const parkX = port ? port.x : landing.x;
+      const parkY = port ? port.y : landing.y + 4;
       player.ship.boarded = false;
       player.ship.deckMode = false;
       player.ship.stationRole = null;
       player.ship.stationId = null;
       player.ship.docking = null;
-      player.ship.worldX = landing.x;
-      player.ship.worldY = landing.y;
-      player.ship.dockX = landing.x;
-      player.ship.dockY = landing.y;
+      player.ship.worldX = parkX;
+      player.ship.worldY = parkY;
+      player.ship.dockX = parkX;
+      player.ship.dockY = parkY;
     }
     player.shipStationRole = null;
     player.shipStationId = null;
@@ -11306,8 +11318,10 @@ function handleWaypointTravel(client, message) {
     return;
   }
   p.gold = Math.max(0, (p.gold || 0) - WAYPOINT_TRAVEL_COST);
-  p.x = target.x;
-  p.y = target.y;
+  // Arrive next to the obelisk, never inside it (two obelisks sit on blocked tiles).
+  const arrival = findOpenSpotNear(target.x, target.y, [[0, 0], [0, 1.6], [1.6, 0], [-1.6, 0], [0, -1.6]]);
+  p.x = arrival.x;
+  p.y = arrival.y;
   p.moving = false;
   dismountPlayer(p);
   saveClientCharacter(client);

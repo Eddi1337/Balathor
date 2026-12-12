@@ -13,7 +13,7 @@
     "test:ui": "node --test tests/ui-local.mjs",
     "test:mobile": "node --test tests/mobile-touch.mjs",
     "test:sailing": "node tests/sailing.mjs",
-    "test:play": "node --test --test-concurrency=4 tests/play/",
+    "test:play": "node --test --test-concurrency=4 \"tests/play/*.test.mjs\"",
     "stress": "node tools/stress.mjs",
     "generate:sci-fi-station": "node tools/generateSciFiStation.mjs",
     "stress:remote": "node tools/stress.mjs --url wss://balathor.click/ws",

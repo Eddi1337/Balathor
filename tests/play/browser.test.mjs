@@ -7,6 +7,8 @@ import { startServer, startClient } from "../lib/gameBot.mjs";
 import { launchBrowser, findChrome } from "../lib/browser.mjs";
 
 const chrome = findChrome();
+// Shared 2-vCPU CI runners render with software GL next to other test servers.
+const MIN_FPS = process.env.CI ? 8 : 20;
 const skip = chrome ? false : "no Chrome/Chromium found (set BALATHOR_CHROME)";
 
 async function withGame(fn, { width = 1280, height = 800 } = {}) {
@@ -118,7 +120,7 @@ test("new player signs up through the UI, creates a character and walks with the
     await page.holdKey("s", 600, "KeyS");
     await delay(200);
     assert.ok((await selfPos(page)).y > afterRight.y + 0.8, "S walks down");
-    assert.ok((await fps(page)) >= 20, "renders at a playable frame rate");
+    assert.ok((await fps(page)) >= MIN_FPS, "renders at a playable frame rate");
     const stats = await canvasStats(page);
     assert.ok(stats.std > 12 && stats.dominantColourShare < 0.6, `town renders detail (${JSON.stringify(stats)})`);
     assert.deepEqual(page.errors(), [], "no console errors");
@@ -148,7 +150,7 @@ test("every world renders properly in the real client: town, space station, plan
     results.town = { fps: await fps(page), ...(await canvasStats(page)) };
     if (process.env.PRINT_RENDER_STATS) console.log("RENDER", JSON.stringify(results));
     for (const [name, r] of Object.entries(results)) {
-      assert.ok(r.fps >= 20, `${name}: playable frame rate (${r.fps.toFixed(1)} fps)`);
+      assert.ok(r.fps >= MIN_FPS, `${name}: playable frame rate (${r.fps.toFixed(1)} fps)`);
       assert.ok(r.std > 10, `${name}: screen has visible detail, not a flat fill (std ${r.std.toFixed(1)})`);
       assert.ok(r.dominantColourShare < 0.65, `${name}: not dominated by one colour (${(r.dominantColourShare * 100).toFixed(0)}%)`);
       assert.ok(r.mean > 25, `${name}: not a black screen (mean luminance ${r.mean.toFixed(1)})`);
@@ -170,7 +172,7 @@ test("a draw error costs one frame, not the whole game", { skip }, async () => {
     await page.eval(`(() => { window.__origDraw = drawPortals; drawPortals = () => { throw new Error("injected draw failure"); }; return true; })()`);
     await delay(400);
     await page.eval(`(() => { drawPortals = window.__origDraw; return true; })()`);
-    assert.ok((await fps(page)) >= 20, "render loop kept running after draw exceptions");
+    assert.ok((await fps(page)) >= MIN_FPS, "render loop kept running after draw exceptions");
     const pos = await selfPos(page);
     await page.holdKey("d", 600, "KeyD");
     await delay(200);

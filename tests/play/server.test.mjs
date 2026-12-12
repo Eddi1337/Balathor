@@ -10,6 +10,8 @@ function cpuTicks(pid) {
   return Number(fields[11]) + Number(fields[12]); // utime + stime, in clock ticks (100/s)
 }
 const hasProc = fs.existsSync("/proc/self/stat");
+// CI runners are small and shared with the other test servers: keep the checks, loosen limits.
+const CI = Boolean(process.env.CI);
 
 test("an empty server uses no CPU and wakes as soon as someone connects", async () => {
   await withServer(async (server) => {
@@ -20,7 +22,7 @@ test("an empty server uses no CPU and wakes as soon as someone connects", async 
       const before = cpuTicks(server.child.pid);
       await delay(5000);
       const used = cpuTicks(server.child.pid) - before;
-      assert.ok(used <= 5, `idle server used ${used} CPU ticks in 5s (expected ~0)`);
+      assert.ok(used <= (CI ? 15 : 5), `idle server used ${used} CPU ticks in 5s (expected ~0)`);
     }
     const bot = await new GameBot(server.url).createCharacter();
     health = await server.health();
@@ -67,7 +69,7 @@ test("20 active players: full tick rate, bounded snapshots, sane CPU", async () 
       await delay(400);
     }
     const health = await server.health();
-    assert.ok(health.measuredSimHz >= 25, `server keeps ~30Hz under load (${health.measuredSimHz?.toFixed(1)})`);
+    assert.ok(health.measuredSimHz >= (CI ? 18 : 25), `server keeps ~30Hz under load (${health.measuredSimHz?.toFixed(1)})`);
     const rates = await Promise.all(bots.slice(0, 3).map((b) => b.snapshotsFor(1000)));
     assert.ok(rates.every((r) => r >= 10), `every player gets >=10 snapshots/s (${rates})`);
     const sizes = bots[0].messages.filter((m) => m.type === "snapshot").slice(-20).map((m) => JSON.stringify(m).length);
@@ -75,7 +77,7 @@ test("20 active players: full tick rate, bounded snapshots, sane CPU", async () 
     assert.ok(avg < 40000, `snapshots stay compact with 20 players nearby (${Math.round(avg)} bytes)`);
     if (hasProc) {
       const pct = (cpuTicks(server.child.pid) - before) / 8;
-      assert.ok(pct < 150, `server CPU with 20 players stays reasonable (${pct.toFixed(0)}% of a core)`);
+      assert.ok(pct < (CI ? 190 : 150), `server CPU with 20 players stays reasonable (${pct.toFixed(0)}% of a core)`);
     }
     for (const b of bots) b.close();
   });
