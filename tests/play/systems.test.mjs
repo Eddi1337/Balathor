@@ -403,6 +403,15 @@ test("buy a home, furnish it, use the chest, and find it all again after reloggi
     assert.ok(slot >= 0, "chest contents survived the relog");
     mod.send({ type: "houseChestAction", action: "withdraw", chestSlot: slot });
     await mod.waitUntil(() => mod.self.inventory.some((it) => it?.name === itemName), { label: "withdrawn" });
+
+    // The home tree (top-left corner inside) sends the owner to the hub, on open ground.
+    const tree = { x: home.x + 1.5, y: home.y + 1.5 };
+    await mod.waitUntil(() => mod.self.x > home.x && mod.self.x < home.x + home.w && mod.self.y > home.y && mod.self.y < home.y + home.h, { label: "inside the home" });
+    await delay(2500); // portal cooldown (2.4 s)
+    mod.send({ type: "houseHomeTree", x: tree.x, y: tree.y });
+    await mod.waitUntil(() => Math.hypot(mod.self.x, mod.self.y) < 12, { label: "home tree to the hub" });
+    assert.equal(world.isBlockedCircle(mod.self.x, mod.self.y), false, "lands on open ground");
+    assert.ok((await mod.walk({ right: true }, 500)) > 0.3 || (await mod.walk({ left: true }, 500)) > 0.3, "can walk after the tree");
     assert.deepEqual(server.errors(), []);
     mod.close();
   });
