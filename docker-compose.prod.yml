@@ -7,15 +7,22 @@ services:
       HOST: 0.0.0.0
       PORT: 8080
       ACCOUNT_STORE_PATH: /data/accounts.json
+      # Keep the world DB (houses, chests, furniture, ground loot) on the named volume.
+      # It used to live in the image's anonymous /app/data volume; the server copies it
+      # across on first start if /data has no world.sqlite yet.
+      WORLD_DB_PATH: /data/world.sqlite
+      LEGACY_WORLD_DB_PATH: /app/data/world.sqlite
     ports:
       - "8082:8080"
     volumes:
       - balathor-data:/data
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
+      # busybox wget: far cheaper than starting a node process for every probe.
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 60s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
   balathor-client:
     image: harbor.edmundmurphy.com/balathor/client:${IMAGE_TAG:-latest}
     container_name: balathor-client
@@ -32,10 +39,12 @@ services:
     ports:
       - "8083:3000"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
+      # busybox wget: far cheaper than starting a node process for every probe.
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:3000/health"]
+      interval: 60s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
 
 volumes:
   balathor-data:

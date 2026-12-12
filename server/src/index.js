@@ -214,13 +214,14 @@ const TICK_RATE = readRateEnv("TICK_RATE", 30, 20, 120);
 const SNAPSHOT_RATE = Math.min(TICK_RATE, readRateEnv("SNAPSHOT_RATE", 15, 5, 60));
 const AI_TICK_DIVISOR = readIntEnv("AI_TICK_DIVISOR", 2, 1, 6);
 const CPU_COUNT = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+const CHUNK_WORKER_IDLE_MS = readIntEnv("CHUNK_WORKER_IDLE_MS", 60_000, 1000, 60 * 60 * 1000);
 const CHUNK_WORKER_COUNT = readIntEnv("CHUNK_WORKERS", Math.max(1, Math.min(4, CPU_COUNT - 1)), 0, Math.max(1, CPU_COUNT));
 const MAX_CONNECTED_CLIENTS = Number(process.env.MAX_CLIENTS || 500);
 const LISTEN_BACKLOG = readIntEnv("LISTEN_BACKLOG", 1024, 128, 8192);
 const MAX_SOCKET_BUFFER_BYTES = readIntEnv("MAX_SOCKET_BUFFER_BYTES", 1_000_000, 64_000, 16_000_000);
 const IDLE_DISCONNECT_MS = readIntEnv("IDLE_DISCONNECT_MS", 30 * 60 * 1000, 60_000, 24 * 60 * 60 * 1000);
 const WS_CLOSE_IDLE_TIMEOUT = 4000;
-const NO_CLIENT_SIM_DELAY_MS = readIntEnv("NO_CLIENT_SIM_DELAY_MS", 1000, 100, 60_000);
+const IDLE_RELEASE_MS = readIntEnv("IDLE_RELEASE_MS", 5 * 60 * 1000, 10_000, 24 * 60 * 60 * 1000);
 const MSG_RATE_LIMIT = 240; // max messages per second per client before dropping
 // Base player movement speed (tiles per second).
 const PLAYER_SPEED = 5.2;
@@ -2356,7 +2357,7 @@ const server = http.createServer((req, res) => {
       connections: clients.size,
       maxClients: MAX_CONNECTED_CLIENTS,
       idleDisconnectMs: IDLE_DISCONNECT_MS,
-      simulationPaused: clients.size === 0,
+      simulationPaused: !simulationRunning,
       tickRate: TICK_RATE,
       snapshotRate: SNAPSHOT_RATE,
       aiTickDivisor: AI_TICK_DIVISOR,
@@ -2435,6 +2436,7 @@ server.on("upgrade", (req, socket) => {
   };
 
   clients.set(id, client);
+  wakeSimulation();
   send(client, {
     type: "serverMessage",
     message: "connected"
@@ -2452,22 +2454,66 @@ server.listen(PORT, HOST, LISTEN_BACKLOG, () => {
   }
 });
 
-/** Single-threaded clock: never overlap simulate(); avoids setInterval piling callbacks when ticks overrun. */
+/**
+ * Single-threaded clock: never overlap simulate(); avoids setInterval piling callbacks when ticks overrun.
+ *
+ * Idle mode: when the last client disconnects the clock stops completely (no timers, no polling) and
+ * wakeSimulation() restarts it on the next connection. After IDLE_RELEASE_MS asleep, regenerable
+ * caches (chunk cache, chunk worker threads) are released so an empty server costs ~nothing.
+ */
 let simulateTimer = null;
+let simulationRunning = false;
+let idleReleaseTimer = null;
+let idleSinceMs = Date.now();
+
+function wakeSimulation() {
+  if (idleReleaseTimer) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+  if (simulationRunning) return;
+  simulationRunning = true;
+  const asleepMs = Date.now() - idleSinceMs;
+  if (asleepMs > 5000) {
+    console.log(`[idle] player connected, waking simulation after ${Math.round(asleepMs / 1000)}s asleep`);
+  }
+  lastSimulateWallMs = Date.now();
+  simulateTimer = setTimeout(queueSimulate, 0);
+}
+
+function sleepSimulation() {
+  simulationRunning = false;
+  simulateTimer = null;
+  idleSinceMs = Date.now();
+  simulateWallIntervals.length = 0;
+  console.log("[idle] no players connected, simulation asleep");
+  if (idleReleaseTimer) clearTimeout(idleReleaseTimer);
+  idleReleaseTimer = setTimeout(releaseIdleResources, IDLE_RELEASE_MS);
+  idleReleaseTimer.unref?.();
+}
+
+function releaseIdleResources() {
+  idleReleaseTimer = null;
+  if (simulationRunning || clients.size > 0) return;
+  const cachedChunks = chunkCache.size;
+  chunkCache.clear();
+  shutdownChunkWorkers();
+  console.log(`[idle] released ${cachedChunks} cached chunks and chunk workers`);
+}
+
 function queueSimulate() {
+  simulateTimer = null;
   if (clients.size === 0) {
-    simulateTimer = setTimeout(queueSimulate, NO_CLIENT_SIM_DELAY_MS);
-    if (typeof simulateTimer.unref === "function") {
-      simulateTimer.unref();
-    }
+    sleepSimulation();
     return;
   }
   const elapsed = simulateCore();
+  if (clients.size === 0) {
+    sleepSimulation();
+    return;
+  }
   const delay = Math.max(0, 1000 / TICK_RATE - elapsed);
   simulateTimer = setTimeout(queueSimulate, delay);
-  if (typeof simulateTimer.unref === "function") {
-    simulateTimer.unref();
-  }
 }
 
 function simulateCore() {
@@ -2608,7 +2654,7 @@ function initGroupDungeonModule() {
 }
 initGroupDungeonModule();
 
-queueSimulate();
+// The simulation clock starts on the first connection (see wakeSimulation).
 
 function clearSimulateTimer() {
   if (simulateTimer !== null && simulateTimer !== undefined) {
@@ -11602,19 +11648,46 @@ function createChunkWorker(index) {
   return slot;
 }
 
-function initChunkWorkers() {
+let chunkWorkersDisabled = CHUNK_WORKER_COUNT === 0;
+let chunkWorkerIdleTimer = null;
+
+/** Workers are started on demand (first chunk request) and stopped again after CHUNK_WORKER_IDLE_MS without work. */
+function ensureChunkWorkers() {
+  if (chunkWorkersDisabled || chunkWorkerPool.length) return;
   for (let i = 0; i < CHUNK_WORKER_COUNT; i += 1) {
     chunkWorkerPool.push(createChunkWorker(i));
   }
-  if (chunkWorkerPool.length) {
-    console.log(`Balathor chunk workers: ${chunkWorkerPool.length}`);
-  } else {
+}
+
+function scheduleChunkWorkerIdleShutdown() {
+  if (chunkWorkerIdleTimer) {
+    clearTimeout(chunkWorkerIdleTimer);
+    chunkWorkerIdleTimer = null;
+  }
+  if (!chunkWorkerPool.length || chunkGenQueue.length || chunkWorkerPool.some((slot) => slot.busy)) return;
+  chunkWorkerIdleTimer = setTimeout(() => {
+    chunkWorkerIdleTimer = null;
+    if (chunkGenQueue.length || chunkWorkerPool.some((slot) => slot.busy)) return;
+    shutdownChunkWorkers();
+  }, CHUNK_WORKER_IDLE_MS);
+  chunkWorkerIdleTimer.unref?.();
+}
+
+function initChunkWorkers() {
+  if (chunkWorkersDisabled) {
     console.log("Balathor chunk workers disabled; using main-thread chunk fallback");
+  } else {
+    console.log(`Balathor chunk workers: up to ${CHUNK_WORKER_COUNT}, started on demand`);
   }
 }
 
 function shutdownChunkWorkers() {
+  if (chunkWorkerIdleTimer) {
+    clearTimeout(chunkWorkerIdleTimer);
+    chunkWorkerIdleTimer = null;
+  }
   for (const slot of chunkWorkerPool.splice(0)) {
+    if (slot.job) chunkGenQueue.unshift(slot.job);
     slot.busy = false;
     slot.job = null;
     slot._failed = true;
@@ -11660,6 +11733,7 @@ function handleChunkWorkerMessage(slot, message) {
 function handleChunkWorkerFailure(slot, error) {
   if (slot._failed) return;
   slot._failed = true;
+  chunkWorkersDisabled = true;
   console.warn(`[chunk-worker:${slot.index}] disabled:`, error instanceof Error ? error.message : error);
   const job = slot.job;
   slot.busy = false;
@@ -11675,6 +11749,7 @@ function handleChunkWorkerFailure(slot, error) {
 }
 
 function dispatchChunkWork() {
+  if (chunkGenQueue.length) ensureChunkWorkers();
   for (const slot of chunkWorkerPool) {
     if (slot.busy) continue;
     const job = chunkGenQueue.shift();
@@ -11691,6 +11766,7 @@ function dispatchChunkWork() {
     chunkGenFallbackScheduled = true;
     setImmediate(drainChunkGenFallbackQueue);
   }
+  scheduleChunkWorkerIdleShutdown();
 }
 
 function drainChunkGenFallbackQueue() {

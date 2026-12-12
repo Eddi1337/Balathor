@@ -26,6 +26,24 @@ function checkpointWorldDb(db) {
 }
 
 /**
+ * One-time move of the DB from an old location (e.g. the image's anonymous /app/data volume) to
+ * WORLD_DB_PATH. Runs before the DB is opened, so no other process holds the legacy files; the
+ * WAL/SHM side files are copied with it so uncheckpointed writes are kept. The legacy copy is left
+ * in place as a backup.
+ */
+function migrateLegacyWorldDb(targetPath, legacyPath) {
+  if (!legacyPath) return;
+  const legacy = path.resolve(legacyPath);
+  if (legacy === targetPath || fs.existsSync(targetPath) || !fs.existsSync(legacy)) return;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    if (fs.existsSync(legacy + suffix)) {
+      fs.copyFileSync(legacy + suffix, targetPath + suffix);
+    }
+  }
+  console.log(`Balathor world database migrated from ${legacy} to ${targetPath}`);
+}
+
+/**
  * Persistent shared world state (houses, floor loot, future tables).
  * Uses Node.js built-in SQLite (see https://nodejs.org/api/sqlite.html).
  */
@@ -33,6 +51,7 @@ function openWorldDb(dbPath = process.env.WORLD_DB_PATH || DEFAULT_DB_PATH) {
   const resolved = path.resolve(dbPath);
   lastResolvedWorldDbPath = resolved;
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  migrateLegacyWorldDb(resolved, process.env.LEGACY_WORLD_DB_PATH);
   const db = new DatabaseSync(resolved);
   db.exec(`
     PRAGMA journal_mode = WAL;

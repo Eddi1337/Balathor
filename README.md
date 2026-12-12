@@ -223,6 +223,10 @@ To test a local development server instead, start it first with `npm run server`
 npm run stress -- --url ws://127.0.0.1:8080/ws --clients 100 --duration 60
 ```
 
+## Idle Mode
+
+When nobody is connected the server goes fully to sleep: the simulation clock stops (no timers or polling), and it restarts the moment a player connects. After 5 minutes asleep it also drops the chunk cache; chunk worker threads only run while chunks are being generated. Tunables: `IDLE_RELEASE_MS` (default 300000) and `CHUNK_WORKER_IDLE_MS` (default 60000). Container healthchecks use busybox `wget` once a minute instead of spawning `node`.
+
 ## Docker Server
 
 House deeds, chests, and floor loot persist in **`world.sqlite`** (path from **`WORLD_DB_PATH`**, default `server/data/world.sqlite` when running locally, or **`/app/data/world.sqlite`** in the bundled image).

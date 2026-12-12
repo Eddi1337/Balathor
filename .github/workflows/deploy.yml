@@ -10,6 +10,12 @@ on:
       - main
       - master
 
+# One deploy at a time; if several pushes queue up behind the self-hosted runner,
+# only the newest one runs (older pending runs are superseded).
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   REGISTRY: harbor.edmundmurphy.com
   SERVER_IMAGE_REPOSITORY: balathor/server

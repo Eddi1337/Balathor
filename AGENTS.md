@@ -22,7 +22,7 @@ You can also run them individually with `npm run server` and `npm run client`.
 
 ### Testing
 
-- **Smoke test**: `npm run smoke` — starts its own server/client on random ports and exercises the full protocol (auth, character creation, movement, chat, inventory, combat). Note: as of the current codebase, the smoke test has a pre-existing assertion failure at line 14 (`world.generateTile` tile type mismatch at enemy camp coordinates).
+- **Smoke test**: `npm run smoke` — starts its own server/client on random ports and exercises the full protocol (auth, character creation, movement, chat, inventory, combat).
 - **Stress test**: `npm run stress -- --url ws://127.0.0.1:8080/ws --clients 100 --duration 60`
 - There is no linter or type checker configured (vanilla JS, no TypeScript, no ESLint).
 
@@ -31,6 +31,7 @@ You can also run them individually with `npm run server` and `npm run client`.
 - The project requires **Node.js >= 22** (uses `node:crypto.subtle`, native `fetch`, etc.).
 - Discord: successful **account creation** and **logins** post to a webhook (default URL in `server/src/discordWebhook.js`). Override with **`DISCORD_AUTH_WEBHOOK_URL`** (see root `README.md`).
 - **`WORLD_DB_PATH`**: SQLite file for **house ownership**, house chests, and ground loot. Docker: mount **`/app/data`** or deeds do not survive container removal (see root `README.md`).
+- **Idle mode**: with no clients connected the simulation clock stops entirely (zero timers); it restarts on the next connection. After `IDLE_RELEASE_MS` (default 5 min) the chunk cache is dropped, and chunk worker threads start on demand and stop after `CHUNK_WORKER_IDLE_MS` (default 60 s) without work. Don't add `setInterval`s or always-on timers to the server; hang periodic work off `simulate()`.
 - Account data is stored in `server/data/accounts.json` (flat JSON file, no external database).
 - The Electron desktop client (`client/desktop/`) is optional and targets Windows packaging — skip it in Cloud Agent environments.
 
