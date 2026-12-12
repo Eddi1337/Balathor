@@ -2109,6 +2109,10 @@ function handleServerMessage(message) {
       appendChat({ kind: "system", name: "Realm", text: "House chest is full" });
     } else if (message.message === "not_enough_gold") {
       appendChat({ kind: "system", name: "Realm", text: "Not enough gold" });
+    } else if (message.message === "building_already_owned") {
+      appendChat({ kind: "system", name: "Realm", text: "Someone already owns that home" });
+    } else if (message.message === "building_too_far") {
+      appendChat({ kind: "system", name: "Realm", text: "Walk up to the home's door or sign to buy it" });
     } else if (message.message === "shop_not_nearby") {
       appendChat({ kind: "system", name: "Realm", text: "Move closer to the shelf" });
     } else if (message.message === "ship_not_nearby") {
@@ -2348,6 +2352,9 @@ function handleServerMessage(message) {
 
   if (message.type === "houseFurniture") {
     state.houseFurniture = Array.isArray(message.furniture) ? message.furniture : [];
+    // Walk-in house the furniture belongs to: positions are local to its top-left corner.
+    state.houseFurnitureKey = typeof message.buildingKey === "string" ? message.buildingKey : null;
+    state.houseFurnitureArea = message.area && Number.isFinite(message.area.x) ? message.area : null;
     refreshDecoratePlacedList();
     return;
   }
@@ -4615,23 +4622,10 @@ function wireUi() {
     }
     // Furniture placement: if in decorate mode, click-to-place
     if (state.decorateMode && isInsideOwnedHouseInterior()) {
-      const INTERIOR_BASE_X = 10000;
-      const INTERIOR_SPACING = 40;
-      // Find which interior we're in by finding a building near the camera position
-      // We use world coordinates: interior x starts at INTERIOR_BASE_X + index*INTERIOR_SPACING
-      // lx = floor(world.x - interior.x), ly = floor(world.y - interior.y)
-      // We send the world tile coords; server computes local offsets from the interior
-      // Actually server expects lx,ly directly (local to interior).
-      // Client must compute: find interior area. We do a simplified lookup:
-      // The self player's world pos tells us which interior we're in.
-      const self = state.players.get(state.selfId);
-      if (self) {
-        // Find building key from self position
-        // Interior start = nearest multiple: iX = floor((self.x - INTERIOR_BASE_X) / INTERIOR_SPACING)
-        const iIdx = Math.round((self.x - INTERIOR_BASE_X) / INTERIOR_SPACING);
-        const interiorStartX = INTERIOR_BASE_X + iIdx * INTERIOR_SPACING;
-        const lx = Math.floor(world.x - interiorStartX);
-        const ly = Math.floor(world.y - 10000);
+      const area = state.houseFurnitureArea;
+      {
+        const lx = Math.floor(world.x - area.x);
+        const ly = Math.floor(world.y - area.y);
         send({
           type: "placeFurniture",
           templateIdx: state.decorateMode.templateIdx,
@@ -4947,8 +4941,8 @@ function wireUi() {
       return;
     }
 
-    // D — toggle decorate panel when inside owned house
-    if (event.key.toLowerCase() === "d" && state.joined && !isTextEntryTarget(event.target)) {
+    // U — toggle decorate panel when inside owned house (D is "move right").
+    if (event.key.toLowerCase() === "u" && state.joined && !isTextEntryTarget(event.target)) {
       if (isInsideOwnedHouseInterior()) {
         event.preventDefault();
         if (state.activeWindow === "decorate") {
@@ -5708,10 +5702,9 @@ function closeWaypointMenu() {
 
 function isInsideOwnedHouseInterior() {
   const self = state.players.get(state.selfId);
-  if (!self?.homeBuildingKey) return false;
-  // We use world coords > 9000 as a proxy for interior coordinate (client doesn't
-  // import the server world module — use the same threshold as INTERIOR_BASE_X=10000).
-  return self.x > 9000 && self.y > 9000;
+  const area = state.houseFurnitureArea;
+  if (!self?.homeBuildingKey || !area || state.houseFurnitureKey !== self.homeBuildingKey) return false;
+  return self.x > area.x + 0.55 && self.x < area.x + area.w - 0.55 && self.y > area.y + 0.55 && self.y < area.y + area.h - 0.55;
 }
 
 function openDecoratePanel() {
@@ -10653,44 +10646,32 @@ function drawHouseFurniturePiece(kind, sx, sy, fw, fh) {
  */
 function drawHouseFurniture() {
   const furniture = state.houseFurniture;
-  if (!furniture || !furniture.length) return;
+  const area = state.houseFurnitureArea;
+  if (!area) return;
   const self = state.players.get(state.selfId);
-  if (!self || self.x < 9000) return; // not in interior
-
-  const INTERIOR_BASE_X = 10000;
-  const INTERIOR_SPACING = 40;
-  const INTERIOR_BASE_Y = 10000;
-  const iIdx = Math.round((self.x - INTERIOR_BASE_X) / INTERIOR_SPACING);
-  const interiorStartX = INTERIOR_BASE_X + iIdx * INTERIOR_SPACING;
-  const interiorStartY = INTERIOR_BASE_Y;
+  if (!self) return;
+  const inside = self.x > area.x && self.x < area.x + area.w && self.y > area.y && self.y < area.y + area.h;
+  if (!inside) return;
 
   const halfW = canvas.width / 2;
   const halfH = canvas.height / 2;
 
-  for (const f of furniture) {
-    const worldX = interiorStartX + f.lx;
-    const worldY = interiorStartY + f.ly;
-    const sx = Math.floor(worldX * TILE_SIZE - state.camera.x + halfW);
-    const sy = Math.floor(worldY * TILE_SIZE - state.camera.y + halfH);
-    // Find fw/fh from client-side catalog
+  for (const f of furniture || []) {
+    const sx = Math.floor((area.x + f.lx) * TILE_SIZE - state.camera.x + halfW);
+    const sy = Math.floor((area.y + f.ly) * TILE_SIZE - state.camera.y + halfH);
     const fdef = getFurnitureDef(f.kind);
-    const fw = fdef.fw || 1;
-    const fh = fdef.fh || 1;
-    drawHouseFurniturePiece(f.kind, sx, sy, fw, fh);
+    drawHouseFurniturePiece(f.kind, sx, sy, fdef.fw || 1, fdef.fh || 1);
   }
 
-  // Draw placement preview if in decorate mode
-  if (state.decorateMode) {
+  // Placement preview while decorating
+  if (state.decorateMode && Number.isFinite(state.lastPointerWorldX)) {
     const piece = state.decorateMode.piece;
     const fw = piece.fw || 1;
     const fh = piece.fh || 1;
-    // Use last pointer position
-    const iIdx2 = Math.round((self.x - INTERIOR_BASE_X) / INTERIOR_SPACING);
-    const intX2 = INTERIOR_BASE_X + iIdx2 * INTERIOR_SPACING;
-    const lx = Math.floor(state.lastPointerWorldX - intX2);
-    const ly = Math.floor(state.lastPointerWorldY - INTERIOR_BASE_Y);
-    const px = Math.floor((intX2 + lx) * TILE_SIZE - state.camera.x + halfW);
-    const py = Math.floor((INTERIOR_BASE_Y + ly) * TILE_SIZE - state.camera.y + halfH);
+    const lx = Math.floor(state.lastPointerWorldX - area.x);
+    const ly = Math.floor(state.lastPointerWorldY - area.y);
+    const px = Math.floor((area.x + lx) * TILE_SIZE - state.camera.x + halfW);
+    const py = Math.floor((area.y + ly) * TILE_SIZE - state.camera.y + halfH);
     ctx.save();
     ctx.globalAlpha = 0.55;
     drawHouseFurniturePiece(piece.kind, px, py, fw, fh);

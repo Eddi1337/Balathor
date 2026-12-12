@@ -6264,21 +6264,14 @@ function simulate() {
 
 function handleDoorTravel(client) {
   // Walk-in architecture: players walk through doors naturally, no teleportation.
-  // Detect interior-entry transitions so we can push furniture state to the player.
+  // When they step into (or out of) an owned house, push its furniture.
   const p = client.player;
   if (!p) return;
-  const interior = getInteriorAreaAt(p.x, p.y);
-  const nowKey = interior ? (interior.building.x + "," + interior.building.y) : null;
+  const house = ownedHouseAt(p.x, p.y);
+  const nowKey = house ? house.key : null;
   if (nowKey !== (p._lastInteriorKey || null)) {
     p._lastInteriorKey = nowKey;
-    if (nowKey) {
-      // Entered a building interior — send furniture if this is an owned house
-      const ownership = ownedBuildings.get(nowKey);
-      if (ownership) {
-        const furniture = touchHouseFurnitureCache(nowKey);
-        send(client, { type: "houseFurniture", buildingKey: nowKey, furniture });
-      }
-    }
+    send(client, house ? houseFurnitureMessage(house.key, house.building) : houseFurnitureMessage(null, null));
   }
 }
 
@@ -6464,6 +6457,30 @@ function playerInsideOwnedHouseInterior(player, building) {
     py > building.y + 0.55 &&
     py < building.y + building.h - 0.55
   );
+}
+
+/**
+ * The owned house whose walls contain (x, y), or null. Houses are walk-in buildings on the
+ * world map; furniture positions are local to the building's top-left corner.
+ */
+let buildingByKeyCache = null;
+function ownedHouseAt(x, y) {
+  if (!ownedBuildings.size) return null;
+  if (!buildingByKeyCache) buildingByKeyCache = new Map(BUILDING_LIST.map((b) => [`${b.x},${b.y}`, b]));
+  for (const key of ownedBuildings.keys()) {
+    const building = buildingByKeyCache.get(key);
+    if (building && playerInsideOwnedHouseInterior({ x, y }, building)) return { key, building };
+  }
+  return null;
+}
+
+function houseFurnitureMessage(key, building) {
+  return {
+    type: "houseFurniture",
+    buildingKey: key,
+    area: building ? { x: building.x, y: building.y, w: building.w, h: building.h } : null,
+    furniture: key ? touchHouseFurnitureCache(key) : []
+  };
 }
 
 function validateOwnedHouseChestSession(client) {
@@ -7587,14 +7604,18 @@ function handleMessage(client, raw) {
       return;
     }
     const key = `${building.x},${building.y}`;
+    // Each refusal tells the player why (it used to do nothing at all).
     if (ownedBuildings.has(key)) {
+      send(client, { type: "serverMessage", message: "building_already_owned" });
       return;
     }
     const price = getBuildingPrice(building);
     if (!playerNearBuildingForPurchase(client.player, building)) {
+      send(client, { type: "serverMessage", message: "building_too_far" });
       return;
     }
     if (client.player.gold < price) {
+      send(client, { type: "serverMessage", message: "not_enough_gold" });
       return;
     }
     client.player.gold -= price;
@@ -13090,27 +13111,22 @@ function isFurnitureBlockedAt(wx, wy) {
 
 // Send current furniture state to all players inside a given building interior.
 function broadcastFurnitureState(buildingKey) {
-  const furniture = touchHouseFurnitureCache(buildingKey);
   for (const c of clients.values()) {
     if (!c.player) continue;
-    const interior = getInteriorAreaAt(c.player.x, c.player.y);
-    if (!interior) continue;
-    if (interior.building.x + "," + interior.building.y !== buildingKey) continue;
-    send(c, { type: "houseFurniture", buildingKey, furniture });
+    const house = ownedHouseAt(c.player.x, c.player.y);
+    if (house?.key !== buildingKey) continue;
+    send(c, houseFurnitureMessage(house.key, house.building));
   }
 }
 
-// Send furniture if the player just entered an owned house interior.
+// Send furniture if the player is standing in an owned house.
 function sendHouseFurnitureIfInside(client) {
   const p = client.player;
   if (!p) return;
-  const interior = getInteriorAreaAt(p.x, p.y);
-  if (!interior) return;
-  const buildingKey = interior.building.x + "," + interior.building.y;
-  const ownership = ownedBuildings.get(buildingKey);
-  if (!ownership) return; // only owned houses have furniture
-  const furniture = touchHouseFurnitureCache(buildingKey);
-  send(client, { type: "houseFurniture", buildingKey, furniture });
+  const house = ownedHouseAt(p.x, p.y);
+  if (!house) return;
+  p._lastInteriorKey = house.key;
+  send(client, houseFurnitureMessage(house.key, house.building));
 }
 
 function handlePlaceFurniture(client, message) {
@@ -13122,10 +13138,11 @@ function handlePlaceFurniture(client, message) {
   if (!own || own.ownerAccountKey !== client.account?.key) {
     send(client, { type: "serverMessage", message: "furniture_not_owner" }); return;
   }
-  const interior = getInteriorAreaAt(p.x, p.y);
-  if (!interior || interior.building.x + "," + interior.building.y !== buildingKey) {
+  const house = ownedHouseAt(p.x, p.y);
+  if (!house || house.key !== buildingKey) {
     send(client, { type: "serverMessage", message: "furniture_not_inside" }); return;
   }
+  const interior = house.building;
   const idx = Number(message.templateIdx);
   if (!Array.isArray(p.ownedFurniture) || idx < 0 || idx >= p.ownedFurniture.length) {
     send(client, { type: "serverMessage", message: "furniture_invalid" }); return;
@@ -13168,8 +13185,10 @@ function handlePickupFurniture(client, message) {
   if (!buildingKey) return;
   const own = ownedBuildings.get(buildingKey);
   if (!own || own.ownerAccountKey !== client.account?.key) return;
-  const interior = getInteriorAreaAt(p.x, p.y);
-  if (!interior || interior.building.x + "," + interior.building.y !== buildingKey) return;
+  const house = ownedHouseAt(p.x, p.y);
+  if (!house || house.key !== buildingKey) {
+    send(client, { type: "serverMessage", message: "furniture_not_inside" }); return;
+  }
   const pieceId = String(message.pieceId || "").slice(0, 128);
   const existing = touchHouseFurnitureCache(buildingKey);
   const idx = existing.findIndex((f) => f.id === pieceId);

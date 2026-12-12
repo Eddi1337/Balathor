@@ -279,3 +279,119 @@ test("an open NPC shop keeps working when the shopkeeper wanders a few steps", a
     bot.close();
   });
 });
+
+test("talents, ability bar, spell casting and talent reset work for every class", async () => {
+  await withServer(async (server) => {
+    const firstTalent = { mage: "fireball", knight: "shield_bash", ranger: "precise_shot" };
+    for (const classId of Object.keys(firstTalent)) {
+      const bot = await new GameBot(server.url).createCharacter({ classId });
+      const talent = firstTalent[classId];
+      assert.equal(bot.self.talentPoints, 1, `${classId}: starts with one talent point`);
+      bot.send({ type: "spendTalent", talentId: talent });
+      await bot.waitUntil(() => bot.self.talents?.[talent] && bot.self.talentPoints === 0, { label: `${classId}: learned ${talent}` });
+      bot.send({ type: "setAbilitySlot", slot: 0, spellId: talent });
+      await bot.waitUntil(() => bot.self.abilityBar?.[0] === talent, { label: `${classId}: ${talent} on the bar` });
+      let m0 = bot.messages.length;
+      bot.send({ type: "castSpell", spellId: talent });
+      await bot.waitForMessage((m) => m.type === "spellCast", { label: `${classId}: cast ${talent}`, from: m0 });
+      m0 = bot.messages.length;
+      bot.send({ type: "castSpell", spellId: talent });
+      const again = await bot.waitForMessage((m) => m.type === "spellCast" || m.type === "spellCooldown", { label: "recast", from: m0 });
+      assert.equal(again.type, "spellCooldown", `${classId}: instant recast is on cooldown`);
+      bot.send({ type: "resetTalents" });
+      await bot.waitUntil(() => bot.self.talentPoints === 1 && !bot.self.talents?.[talent], { label: `${classId}: talents reset` });
+      assert.equal(bot.self.abilityBar?.[0] ?? null, null, `${classId}: reset clears the spell from the bar`);
+      bot.close();
+    }
+    assert.deepEqual(server.errors(), []);
+  });
+});
+
+// ── Houses ─────────────────────────────────────────────────────────────────────
+async function openNpcShop(bot, npcId, x, y) {
+  await bot.modTeleport(x, y + 1);
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const npc = bot.messages.findLast((m) => m.type === "snapshot")?.npcs?.find((n) => n.id === npcId);
+    if (npc) await bot.walkTo(npc.x, npc.y + 1, { tolerance: 0.8, timeout: 3000 });
+    const m0 = bot.messages.length;
+    bot.send({ type: "interact" });
+    await delay(500);
+    const shop = bot.messages.slice(m0).find((m) => m.type === "shop");
+    if (shop) return shop;
+  }
+  throw new Error(`${npcId}: shop did not open`);
+}
+
+test("buy a home, furnish it, use the chest, and find it all again after relogging", async () => {
+  await withServer(async (server) => {
+    const home = world.BUILDINGS.find((b) => b.forSale && b.x === 66 && b.y === -62) || world.BUILDINGS.find((b) => b.forSale && b.type === "big_house");
+    const key = `${home.x},${home.y}`;
+    const doorX = home.x + home.w / 2;
+    const poor = await new GameBot(server.url).createCharacter();
+    let s0 = poor.serverMessages.length;
+    poor.send({ type: "buyBuilding", buildingX: home.x, buildingY: home.y });
+    await poor.waitUntil(() => poor.serverMessages.slice(s0).some((m) => m.message === "building_too_far"), { label: "told it is too far" });
+    poor.close();
+
+    let mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    // Furniture first, from Marta.
+    const shop = await openNpcShop(mod, "npc_furnisher_marta", 20, 12);
+    const piece = shop.stock.find((it) => (it.fw || 1) === 1 && (it.fh || 1) === 1) || shop.stock[0];
+    mod.send({ type: "shopBuy", templateId: piece.templateId });
+    await mod.waitUntil(() => mod.self.ownedFurniture?.length >= 1 || mod.messages.some((m) => m.type === "serverMessage" && /furniture/.test(m.message || "")), { label: "bought furniture" });
+
+    await mod.modTeleport(doorX, home.y + home.h + 1.5);
+    mod.send({ type: "buyBuilding", buildingX: home.x, buildingY: home.y });
+    await mod.waitUntil(() => mod.self.homeBuildingKey === key, { label: "owns the home" });
+    s0 = mod.serverMessages.length;
+    mod.send({ type: "buyBuilding", buildingX: home.x, buildingY: home.y });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "building_already_owned"), { label: "told it is owned" });
+
+    // Walk in through the door: the server pushes the house's furniture with its area.
+    let m0 = mod.messages.length;
+    await mod.pathTo(home.x + home.w / 2, home.y + home.h / 2, { tolerance: 1.2 });
+    const inside = await mod.waitForMessage((m) => m.type === "houseFurniture" && m.buildingKey === key, { label: "furniture on entering", from: m0 });
+    assert.deepEqual(inside.area, { x: home.x, y: home.y, w: home.w, h: home.h });
+
+    // Place a piece, then pick it back up and place it again.
+    m0 = mod.messages.length;
+    mod.send({ type: "placeFurniture", templateIdx: 0, lx: 2, ly: home.h - 3 });
+    const placed = await mod.waitForMessage((m) => m.type === "houseFurniture" && m.furniture.length === 1 || (m.type === "serverMessage" && /^furniture_/.test(m.message)), { label: "placed", from: m0 });
+    assert.equal(placed.type, "houseFurniture", `furniture placed (${placed.message || ""})`);
+    m0 = mod.messages.length;
+    mod.send({ type: "pickupFurniture", pieceId: placed.furniture[0].id });
+    await mod.waitForMessage((m) => m.type === "houseFurniture" && m.furniture.length === 0, { label: "picked up", from: m0 });
+    m0 = mod.messages.length;
+    mod.send({ type: "placeFurniture", templateIdx: 0, lx: 2, ly: home.h - 3 });
+    await mod.waitForMessage((m) => m.type === "houseFurniture" && m.furniture.length === 1, { label: "placed again", from: m0 });
+
+    // Chest: stand by it, deposit a tool bought from Marta's neighbour... use an equipped item.
+    mod.send({ type: "unequipItem", equipmentSlot: "body" });
+    await mod.waitUntil(() => mod.self.inventory.some(Boolean), { label: "item in bag" });
+    const itemName = mod.self.inventory.find(Boolean).name;
+    await mod.pathTo(home.x + home.w - 1.5, home.y + 2.2, { tolerance: 0.7 });
+    m0 = mod.messages.length;
+    mod.send({ type: "houseChestAction", action: "open" });
+    await mod.waitForMessage((m) => m.type === "houseChestState", { label: "chest opens", from: m0 });
+    m0 = mod.messages.length;
+    mod.send({ type: "houseChestAction", action: "deposit", invSlot: mod.self.inventory.findIndex(Boolean) });
+    await mod.waitForMessage((m) => m.type === "houseChestState" && m.slots.some((it) => it?.name === itemName), { label: "deposited", from: m0 });
+
+    // Relog: the furniture and the chest contents are still there.
+    mod.close();
+    await mod.waitUntil(() => mod.closed, { label: "closed" });
+    mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    assert.equal(mod.self.homeBuildingKey, key, "still owns the home");
+    const furniture = await mod.waitForMessage((m) => m.type === "houseFurniture" && m.buildingKey === key, { label: "furniture after relog", from: 0 });
+    assert.equal(furniture.furniture.length, 1, "placed furniture survived the relog");
+    m0 = mod.messages.length;
+    mod.send({ type: "houseChestAction", action: "open" });
+    const chest = await mod.waitForMessage((m) => m.type === "houseChestState", { label: "chest after relog", from: m0 });
+    const slot = chest.slots.findIndex((it) => it?.name === itemName);
+    assert.ok(slot >= 0, "chest contents survived the relog");
+    mod.send({ type: "houseChestAction", action: "withdraw", chestSlot: slot });
+    await mod.waitUntil(() => mod.self.inventory.some((it) => it?.name === itemName), { label: "withdrawn" });
+    assert.deepEqual(server.errors(), []);
+    mod.close();
+  });
+});

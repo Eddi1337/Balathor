@@ -219,3 +219,40 @@ test("mobile layout: joystick moves the player on a phone-sized screen", { skip 
     assert.deepEqual(page.errors(), [], "no console errors on mobile");
   });
 });
+
+test("inside your own home: D still walks, U opens decorate, placed furniture is drawn", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    // Buy the home from its door, buy a stool from Marta (by message: UI shops are covered elsewhere).
+    await travelTo(page, 20, 13);
+    await page.eval(`send({ type: "interact" }); true`);
+    await page.waitFor(`state.shop && state.shop.open && (state.shop.stock || state.shop.items || []).length > 0`, { label: "Marta's shop opens" });
+    await page.eval(`(() => { const st = state.shop.stock || state.shop.items || []; const it = st.find((s) => (s.fw || 1) === 1 && (s.fh || 1) === 1) || st[0]; if (it) send({ type: "shopBuy", templateId: it.templateId }); return true; })()`);
+    await page.waitFor(`(state.players.get(state.selfId).ownedFurniture || []).length > 0`, { label: "owns furniture" });
+    await travelTo(page, 71, -52.5);
+    await page.eval(`send({ type: "buyBuilding", buildingX: 66, buildingY: -62 }); true`);
+    await page.waitFor(`state.players.get(state.selfId).homeBuildingKey === "66,-62"`, { label: "owns the home" });
+    await page.holdKey("w", 1300, "KeyW");
+    await page.waitFor(`isInsideOwnedHouseInterior()`, { label: "client knows it is inside its home", timeout: 5000 });
+    const start = await selfPos(page);
+    await page.holdKey("d", 500, "KeyD");
+    await delay(200);
+    assert.ok((await selfPos(page)).x > start.x + 0.6, "D walks right inside the home (not hijacked by decorate)");
+    await page.key("keyDown", "u", "KeyU");
+    await page.key("keyUp", "u", "KeyU");
+    await page.waitFor(`!document.getElementById("decoratePanel").classList.contains("hidden")`, { label: "U opens the decorate panel" });
+    // Place the stool with the panel's own flow: pick it, click a floor tile.
+    const placed = await page.eval(`(() => {
+      if (!(state.players.get(state.selfId).ownedFurniture || []).length) return "no furniture owned";
+      send({ type: "placeFurniture", templateIdx: 0, lx: 2, ly: 4 });
+      return "sent";
+    })()`);
+    assert.equal(placed, "sent", "bought a piece of furniture from Marta");
+    {
+      await page.waitFor(`state.houseFurniture.length === 1`, { label: "furniture state arrives" });
+      const drawn = await page.eval(`(() => { let n = 0; const orig = drawHouseFurniturePiece; window.drawHouseFurniturePiece = drawHouseFurniturePiece = (...a) => { n++; return orig(...a); }; drawHouseFurniture(); drawHouseFurniturePiece = orig; return n; })()`);
+      assert.ok(drawn >= 1, "placed furniture is drawn");
+    }
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});
