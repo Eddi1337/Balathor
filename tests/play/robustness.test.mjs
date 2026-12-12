@@ -1,6 +1,7 @@
 // No client can crash, freeze or corrupt the server, whatever it sends.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import net from "node:net";
 import crypto from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -176,5 +177,50 @@ test("many players joining and leaving quickly leaves the server clean", async (
     assert.equal(health.players, 0, "no ghost players after everyone left");
     assert.equal(health.connections, 0, "no leaked connections");
     assert.equal(health.simulationPaused, true, "simulation goes back to sleep");
+  });
+});
+
+test("fuzzing every message type from every world keeps player state valid", async () => {
+  const src = fs.readFileSync(new URL("../../server/src/index.js", import.meta.url), "utf8")
+    + fs.readFileSync(new URL("../../server/src/social.js", import.meta.url), "utf8");
+  const types = [...new Set([...src.matchAll(/(?:message\.type|\bt) === "([a-zA-Z]+)"/g)].map((m) => m[1]))];
+  assert.ok(types.length > 60, `found ${types.length} message types`);
+  let seed = 4242;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const junk = () => pick([0, 1, -1, 3, 9, 1e6, -1e6, 0.5, NaN, null, "", "x", "npc_town_guide_rin", "hub_hawk_1", "1", [], {}, true, "__proto__", "constructor", "mount_horse", "tool_pickaxe", "recipe_copper_bar", "cs_hub_forge", "rootback_hollow", "planet_rust", "missile", "open", "deposit", "withdraw", "chat", "summon", "board"]);
+  const fields = ["slot", "invSlot", "chestSlot", "index", "npcId", "templateId", "questId", "targetId", "x", "y", "targetX", "targetY", "kind", "id", "action", "stationId", "recipeId", "pieceId", "templateIdx", "lx", "ly", "dungeonId", "caravanId", "chestId", "sessionId", "spellId", "talentId", "stat", "fromSlot", "toSlot", "equipmentSlot", "gold", "locked", "confirm", "weaponMode", "forward", "text", "keys", "facing", "shipId", "groundItemId", "buildingX", "buildingY", "armorColor", "planetId"];
+  const spots = [[0, 0], [-18, 19], [36, 13], [-8, 51], [71, -58], [1925, 8], [1935, -22], [9600, -2595], [-43820, -120], [-88, -122], [-35.5, 126]];
+  await withServer(async (server) => {
+    const bots = [await new GameBot(server.url).login("testmod", "test-mod-password")];
+    for (const classId of ["mage", "knight", "ranger"]) bots.push(await new GameBot(server.url).createCharacter({ classId }));
+    for (let round = 0; round < 250; round += 1) {
+      if (round % 20 === 0) bots[0].send({ type: "modTeleport", x: pick(spots)[0], y: pick(spots)[1] });
+      for (const b of bots) {
+        for (let k = 0; k < 6; k += 1) {
+          const msg = { type: pick(types) };
+          for (let f = Math.floor(rnd() * 5); f > 0; f -= 1) msg[pick(fields)] = junk();
+          if (rnd() < 0.3) msg.partnerId = msg.targetPlayerId = pick(bots).selfId;
+          b.send(msg);
+        }
+      }
+      await delay(25);
+    }
+    await delay(1000);
+    const health = await server.health();
+    assert.ok(health.ok && health.measuredSimHz > 20, `server healthy after the fuzz (${health.measuredSimHz})`);
+    for (const b of bots) {
+      assert.equal(b.closed, false, `${b.username} still connected`);
+      const p = b.self;
+      assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y), `${b.username}: finite position`);
+      assert.ok(Number.isFinite(p.gold) && p.gold >= 0, `${b.username}: sane gold ${p.gold}`);
+      assert.ok(Number.isFinite(p.hp) && p.hp >= 0 && p.hp <= p.maxHp, `${b.username}: sane hp ${p.hp}/${p.maxHp}`);
+      assert.equal(p.inventory.length, 10, `${b.username}: inventory size`);
+      for (const it of p.inventory) assert.ok(it === null || (it.name && it.id), `${b.username}: well-formed item ${JSON.stringify(it)}`);
+      const ids = p.inventory.filter(Boolean).map((i) => i.id).concat(Object.values(p.equipment || {}).filter(Boolean).map((i) => i.id));
+      assert.equal(new Set(ids).size, ids.length, `${b.username}: no duplicated items`);
+      assert.equal(p.abilityBar?.length, 5, `${b.username}: ability bar intact`);
+    }
+    assert.deepEqual(server.logs.filter((l) => /\[handler\]|tick failed|uncaught/i.test(l)), []);
   });
 });
