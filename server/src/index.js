@@ -9096,6 +9096,10 @@ function sendShipTerminalWindow(client, port) {
     return false;
   }
   ensurePlayerFleet(client.player);
+  // The starter sloop used to be handed out only on arrival through the Seafarer cave: players
+  // who reached the ocean any other way (waypoint, teleport menu, recall) found an empty pier
+  // terminal and were stuck on the island.
+  if (port.harbourId) ensurePlayerHasNauticalBoat(client, port);
   send(client, {
     type: "shipTerminal",
     stationName: port.harbourName || port.stationName || "Orbital Square",
@@ -10104,7 +10108,10 @@ function handleShipTerminalAction(client, message = {}) {
   }
 
   ensurePlayerFleet(client.player);
-  const shipId = typeof message.shipId === "string" ? message.shipId : client.player.activeShipId;
+  const portBoat = port.harbourId ? ensurePlayerHasNauticalBoat(client, port) : null;
+  // No ship named: use the active ship if it can sail from here, else this port's boat.
+  const activeId = shipMatchesPortWorld(client.player.ship, port) ? client.player.activeShipId : portBoat?.id;
+  const shipId = typeof message.shipId === "string" ? message.shipId : activeId;
   const candidate = client.player.ships.find((owned) => owned.id === shipId);
   if (!candidate || !shipMatchesPortWorld(candidate, port)) {
     send(client, { type: "serverMessage", message: "ship_not_owned" });

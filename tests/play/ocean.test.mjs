@@ -107,3 +107,43 @@ test("logging out at sea and back in does not strand the player", async () => {
     again.close();
   });
 });
+
+test("reaching the ocean without the cave (teleport) still gives a boat at the pier", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const port = oceanus.oceanusPortById("starter_isle_dock");
+    await mod.modTeleport(port.plankX, port.plankY - 1.6);
+    assert.equal(world.worldIdAt(mod.self.x, mod.self.y), "oceanus");
+    const m0 = mod.messages.length;
+    mod.send({ type: "shipTerminalAction", action: "open", x: port.x, y: port.y });
+    mod.send({ type: "interact" });
+    const terminal = await mod.waitForMessage((m) => m.type === "shipTerminal", { label: "pier terminal", from: m0 });
+    assert.ok(terminal.ships.length >= 1, `the pier lists a boat (${JSON.stringify(terminal.ships.map((s) => s.hullClass))})`);
+    mod.send({ type: "shipTerminalAction", action: "summon" });
+    await mod.waitUntil(() => mod.self.ship?.moored && Math.hypot(mod.self.ship.worldX - port.x, mod.self.ship.worldY - port.y) < 14, { label: "boat at the pier", timeout: 8000 });
+    await mod.walkTo(port.plankX, port.plankY + 1.2, { tolerance: 0.4, timeout: 15000, until: () => mod.self.ship?.boarded === true });
+    await mod.waitUntil(() => mod.self.ship?.boarded === true, { label: "boarded", timeout: 8000 });
+    // Boarding puts you on deck: walk to the middle and take the helm (on the centre line).
+    const ship = mod.self.ship;
+    await mod.walkTo(ship.worldX, ship.worldY, { tolerance: 1.2, timeout: 10000 }).catch(() => {});
+    const role = () => mod.self.ship?.stationRole;
+    for (let dx = -8; dx <= 8 && role() !== "pilot"; dx += 0.5) {
+      mod.send({ type: "interact", x: ship.worldX + dx, y: ship.worldY });
+      await delay(150);
+      if (role() && role() !== "pilot") {
+        mod.send({ type: "interact" }); // wrong seat: stand up again
+        await delay(120);
+      }
+    }
+    assert.equal(role(), "pilot", "took the helm");
+    const start = { x: mod.self.ship.worldX, y: mod.self.ship.worldY };
+    // W throttles up: casts off from the pier and sails; A/D steer.
+    await mod.walk({ up: true }, 3000);
+    await mod.walk({ up: true, right: true }, 1500);
+    assert.equal(mod.self.ship.moored, false, "cast off");
+    const moved = Math.hypot(mod.self.ship.worldX - start.x, mod.self.ship.worldY - start.y);
+    assert.ok(moved > 2, `the boat sails (${moved.toFixed(1)} tiles)`);
+    assert.deepEqual(server.errors(), []);
+    mod.close();
+  });
+});
