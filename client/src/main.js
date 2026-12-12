@@ -1938,6 +1938,16 @@ function handleServerMessage(message) {
 
   if (message.type === "combat") {
     applyCombatEvent(message);
+    // Dying used to just move you to town at full health with no word of what happened.
+    if (message.defeated && message.targetKind === "player" && message.targetId === state.selfId) {
+      const killer = state.mobs.get(message.attackerId)?.name || state.players.get(message.attackerId)?.name || "";
+      state.lastDefeatAt = performance.now();
+      appendChat({
+        kind: "system",
+        name: "Realm",
+        text: killer ? `You were defeated by ${killer} and woke up back in town.` : "You were defeated and woke up back in town."
+      });
+    }
     if (message.attackerId === state.selfId && message.xpGained) {
       if (message.levelsGained > 0) {
         createLevelUpFireworks();

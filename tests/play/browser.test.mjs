@@ -13,8 +13,8 @@ const skip = chrome ? false : "no Chrome/Chromium found (set BALATHOR_CHROME)";
 
 // desktop: a real mouse (hover, fine pointer). Without it headless Chrome reports hover: none and
 // the client uses its phone layout, so desktop-only code paths would never be tested.
-async function withGame(fn, { width = 1280, height = 800, desktop = false } = {}) {
-  const server = await startServer();
+async function withGame(fn, { width = 1280, height = 800, desktop = false, env = {} } = {}) {
+  const server = await startServer(env);
   const client = await startClient(server.url);
   const browser = await launchBrowser({ width, height, desktop });
   const page = await browser.newPage();
@@ -582,4 +582,29 @@ test("quests in the real client: walk to Guide Rin, click her, Accept, the quest
     await page.waitFor(`document.getElementById("questPanel").innerText.includes("A Quick Look Around")`, { label: "quest window lists it", timeout: 3000 });
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
+});
+
+test("dying in the real client says who defeated you, and you can play on in town", { skip }, async () => {
+  await withGame(async ({ page, server }) => {
+    const { GameBot } = await import("../lib/gameBot.mjs");
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const killer = await new GameBot(server.url).login("testmod2", "test-mod-password-2");
+    try {
+      // Open ground outside the town safe zone; the killer stands next to the browser player.
+      await page.eval(`send({ type: "modTeleport", x: 60, y: 60 }); true`);
+      await killer.modTeleport(61, 60);
+      await delay(800);
+      for (let i = 0; i < 200 && !(await page.eval(`Boolean(state.lastDefeatAt)`)); i += 1) {
+        const me = await page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x, y: p.y }; })()`);
+        killer.send({ type: "attack", targetX: me.x, targetY: me.y });
+        await delay(150);
+      }
+      await page.waitFor(`[...document.querySelectorAll("#chatMessages > *")].some((e) => /You were defeated by testmod2/.test(e.textContent))`, { label: "death message names the killer", timeout: 5000 });
+      await page.waitFor(`state.players.get(state.selfId).hp > 0`, { label: "alive again", timeout: 5000 });
+      assert.ok(Math.hypot(...Object.values(await page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x - 60, y: p.y - 60 }; })()`))) > 20, "woke up away from where they died");
+      assert.deepEqual(page.errors(), [], "no console errors");
+    } finally {
+      killer.close();
+    }
+  }, { desktop: true, env: { MOD_ACCOUNTS: "testmod:test-mod-password:testmod,testmod2:test-mod-password-2:testmod2" } });
 });
