@@ -1550,6 +1550,10 @@ const SETTLEMENT_STYLE = {
 };
 
 const DEFAULT_SETTLEMENT_SLOTS = SETTLEMENT_STYLE.forest.slots;
+/** Interior index stride per settlement cell: the largest building-slot list of any style. */
+const SETTLEMENT_SLOT_STRIDE = Math.max(
+  ...Object.values(SETTLEMENT_STYLE).map((style) => (style.slots || DEFAULT_SETTLEMENT_SLOTS).length)
+);
 
 const SETTLE_NAMES = {
   forest:   ["Forest Hut", "Woodland Rest", "Ranger Shelter", "Forest Cabin", "Woodsman Hut"],
@@ -1970,7 +1974,7 @@ function getProceduralInteriorIndex(building) {
     return null;
   }
 
-  return BUILDINGS.length + ((gx * PROCEDURAL_INTERIOR_GRID_SIZE + gy) * SETTLE_SLOTS.length) + building.slotIndex;
+  return BUILDINGS.length + ((gx * PROCEDURAL_INTERIOR_GRID_SIZE + gy) * SETTLEMENT_SLOT_STRIDE) + building.slotIndex;
 }
 
 function getInteriorByIndex(index) {
@@ -1983,8 +1987,8 @@ function getInteriorByIndex(index) {
   }
 
   const procedural = index - BUILDINGS.length;
-  const slotIndex = procedural % SETTLE_SLOTS.length;
-  const cell = Math.floor(procedural / SETTLE_SLOTS.length);
+  const slotIndex = procedural % SETTLEMENT_SLOT_STRIDE;
+  const cell = Math.floor(procedural / SETTLEMENT_SLOT_STRIDE);
   const gx = Math.floor(cell / PROCEDURAL_INTERIOR_GRID_SIZE) - PROCEDURAL_INTERIOR_GRID_OFFSET;
   const gy = (cell % PROCEDURAL_INTERIOR_GRID_SIZE) - PROCEDURAL_INTERIOR_GRID_OFFSET;
   const settlement = getSettlementAt(gx, gy);
@@ -2003,6 +2007,10 @@ function getInteriorByIndex(index) {
 function getCandidateInteriorsNear(x) {
   const rough = Math.floor((x - INTERIOR_BASE_X) / INTERIOR_SPACING);
   const interiors = [];
+  // Huge or non-finite x would make `index += 1` a no-op (float precision) and spin forever.
+  if (!Number.isSafeInteger(rough) || Math.abs(rough) > 1e12) {
+    return interiors;
+  }
   for (let index = rough - 1; index <= rough + 1; index += 1) {
     const interior = getInteriorByIndex(index);
     if (interior) {

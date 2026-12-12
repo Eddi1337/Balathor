@@ -1,0 +1,394 @@
+// Headless player bot for play-through tests. Speaks the real client protocol over the
+// built-in WebSocket (Node >= 22), tracks merged self/world state, and records every
+// server message so tests can assert on what a real player would see.
+import { spawn } from "node:child_process";
+import net from "node:net";
+import path from "node:path";
+import os from "node:os";
+import fs from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+export async function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/** Start an isolated game server (fresh account store + world DB). Returns { port, url, stop, logs }. */
+export async function startServer(extraEnv = {}) {
+  const port = await freePort();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "balathor-play-"));
+  const logs = [];
+  const child = spawn(process.execPath, [path.join(ROOT, "server/src/index.js")], {
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: String(port),
+      ACCOUNT_STORE_PATH: path.join(dir, "accounts.json"),
+      WORLD_DB_PATH: path.join(dir, "world.sqlite"),
+      DISCORD_AUTH_WEBHOOK_URL: "",
+      AI_NPC_ENABLED: "false",
+      OLLAMA_HOST: "http://127.0.0.1:9", // unreachable: never call a real LLM from tests
+      MOD_ACCOUNTS: "testmod:test-mod-password:testmod",
+      ...extraEnv
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const capture = (chunk) => {
+    for (const line of chunk.toString().split("\n")) if (line.trim()) logs.push(line);
+  };
+  child.stdout.on("data", capture);
+  child.stderr.on("data", capture);
+  const deadline = Date.now() + 20000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`server exited early:\n${logs.join("\n")}`);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`);
+      if (res.ok) break;
+    } catch {}
+    if (Date.now() > deadline) throw new Error(`server did not start:\n${logs.join("\n")}`);
+    await delay(100);
+  }
+  return {
+    port,
+    url: `ws://127.0.0.1:${port}/ws`,
+    logs,
+    child,
+    dir,
+    async health() {
+      return (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    },
+    /** Server-side errors logged so far (uncaught tick failures, handler crashes). */
+    errors() {
+      return logs.filter((line) => /\b(Error|TypeError|ReferenceError|RangeError)\b|tick failed|Unhandled|uncaught/i.test(line));
+    },
+    async stop() {
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        await new Promise((resolve) => child.once("exit", resolve));
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+}
+
+/** Start the static client dev-server pointed at a game server URL. */
+export async function startClient(gameServerUrl) {
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(ROOT, "client/dev-server.js")], {
+    env: { ...process.env, CLIENT_HOST: "127.0.0.1", CLIENT_PORT: String(port), GAME_SERVER_URL: gameServerUrl },
+    stdio: "ignore"
+  });
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break;
+    } catch {}
+    if (Date.now() > deadline) throw new Error("client dev-server did not start");
+    await delay(80);
+  }
+  return {
+    port,
+    url: `http://127.0.0.1:${port}/`,
+    async stop() {
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        await new Promise((resolve) => child.once("exit", resolve));
+      }
+    }
+  };
+}
+
+let botCounter = 0;
+
+export class GameBot {
+  constructor(url, { name } = {}) {
+    botCounter += 1;
+    this.url = url;
+    this.username = name || `bot${process.pid % 10000}x${botCounter}${Math.random().toString(36).slice(2, 6)}`;
+    this.password = "bot-password-123";
+    this.messages = [];
+    this.self = null;
+    this.selfId = null;
+    this.players = new Map();
+    this.mobs = [];
+    this.chunks = new Map();
+    this.teleports = [];
+    this.serverMessages = [];
+    this.closed = false;
+    this.closeCode = null;
+    this.waiters = new Set();
+    this.keys = {};
+  }
+
+  async connect() {
+    this.ws = new WebSocket(this.url);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener("open", resolve, { once: true });
+      this.ws.addEventListener("error", () => reject(new Error(`websocket error connecting to ${this.url}`)), { once: true });
+    });
+    this.ws.addEventListener("message", (event) => this.#onMessage(event.data));
+    this.ws.addEventListener("close", (event) => {
+      this.closed = true;
+      this.closeCode = event.code;
+      this.#notify();
+    });
+    return this;
+  }
+
+  #onMessage(data) {
+    let msg;
+    try {
+      msg = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
+    } catch {
+      return;
+    }
+    this.messages.push(msg);
+    if (this.messages.length > 4000) this.messages.splice(0, 1000);
+    if (msg.type === "welcome") {
+      this.selfId = msg.id ?? msg.playerId ?? msg.player?.id ?? this.selfId;
+    } else if (msg.type === "snapshot") {
+      if (Array.isArray(msg.players)) {
+        for (const p of msg.players) {
+          const merged = Object.assign(this.players.get(p.id) || {}, p);
+          this.players.set(p.id, merged);
+        }
+        if (msg.selfId !== undefined) this.selfId = msg.selfId;
+        const mine = this.selfId != null ? this.players.get(this.selfId) : [...this.players.values()].find((p) => p.name === this.characterName);
+        if (mine) {
+          this.self = mine;
+          if (this.selfId == null) this.selfId = mine.id;
+        }
+      }
+      if (Array.isArray(msg.mobs)) this.mobs = msg.mobs;
+    } else if (msg.type === "chunk") {
+      this.chunks.set(`${msg.cx},${msg.cy}`, msg);
+    } else if (msg.type === "teleport") {
+      this.teleports.push(msg);
+      if (this.self && Number.isFinite(msg.x)) {
+        this.self.x = msg.x;
+        this.self.y = msg.y;
+      }
+    } else if (msg.type === "serverMessage") {
+      this.serverMessages.push(msg);
+    }
+    this.#notify();
+  }
+
+  #notify() {
+    for (const waiter of [...this.waiters]) {
+      if (waiter.check()) {
+        this.waiters.delete(waiter);
+        waiter.resolve();
+      }
+    }
+  }
+
+  send(msg) {
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  /** Resolve once predicate() is true (re-checked on every message). */
+  waitUntil(predicate, { timeout = 5000, label = "condition" } = {}) {
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        check: () => {
+          try {
+            return Boolean(predicate());
+          } catch {
+            return false;
+          }
+        },
+        resolve: () => {
+          clearTimeout(waiter.timer);
+          resolve();
+        }
+      };
+      if (waiter.check()) return resolve();
+      waiter.timer = setTimeout(() => {
+        this.waiters.delete(waiter);
+        reject(new Error(`${this.username}: timed out after ${timeout}ms waiting for ${label}` +
+          (this.self ? ` (at ${this.self.x?.toFixed?.(1)},${this.self.y?.toFixed?.(1)})` : "")));
+      }, timeout);
+      this.waiters.add(waiter);
+    });
+  }
+
+  waitForMessage(predicate, opts = {}) {
+    const start = this.messages.length;
+    let seen = start;
+    return this.waitUntil(() => {
+      for (; seen < this.messages.length; seen += 1) if (predicate(this.messages[seen])) return true;
+      return false;
+    }, opts);
+  }
+
+  /** Create an account and character and wait until we are in the world with a self snapshot. */
+  async createCharacter({ classId = "ranger", username, password } = {}) {
+    if (username) this.username = username;
+    if (password) this.password = password;
+    await this.connect();
+    this.send({ type: "auth", action: "create", username: this.username, password: this.password });
+    await this.waitForMessage((m) => m.type === "auth", { label: "auth reply" });
+    const auth = this.messages.find((m) => m.type === "auth");
+    if (!auth.ok) throw new Error(`auth failed for ${this.username}: ${JSON.stringify(auth)}`);
+    if (auth.hasCharacter === false) {
+      this.send({
+        type: "hello",
+        name: this.username,
+        classId,
+        torsoStyle: "tunic",
+        weaponStyle: "plain",
+        torsoColor: "#4a90d9",
+        weaponColor: "#cccccc",
+        primary: "#5cc8ff",
+        accent: "#ffd166"
+      });
+    }
+    await this.enterWorld();
+    return this;
+  }
+
+  async login(username = this.username, password = this.password) {
+    this.username = username;
+    this.password = password;
+    await this.connect();
+    this.send({ type: "auth", action: "login", username, password });
+    await this.waitForMessage((m) => m.type === "auth", { label: "auth reply" });
+    const auth = this.messages.findLast((m) => m.type === "auth");
+    if (!auth.ok) throw new Error(`login failed for ${username}: ${JSON.stringify(auth)}`);
+    // Existing characters are joined automatically on auth (welcome follows immediately).
+    if (auth.hasCharacter) {
+      await this.enterWorld();
+      return this;
+    }
+    this.send({
+      type: "hello",
+      name: username,
+      classId: "knight",
+      torsoStyle: "tunic",
+      weaponStyle: "plain",
+      torsoColor: "#4a90d9",
+      weaponColor: "#cccccc",
+      primary: "#5cc8ff",
+      accent: "#ffd166"
+    });
+    await this.enterWorld();
+    return this;
+  }
+
+  async enterWorld() {
+    await this.waitUntil(() => this.messages.some((m) => m.type === "welcome"), { label: "welcome", timeout: 8000 });
+    this.characterName = this.messages.findLast((m) => m.type === "welcome")?.name || this.username;
+    await this.waitUntil(() => this.self && Number.isFinite(this.self.x), { label: "self snapshot", timeout: 8000 });
+    this.sendView();
+  }
+
+  sendView(halfW = 22, halfH = 14) {
+    if (!this.self) return;
+    this.send({ type: "view", view: { x: this.self.x, y: this.self.y, halfW, halfH } });
+  }
+
+  setKeys(keys) {
+    this.keys = { up: false, down: false, left: false, right: false, ...keys };
+    this.send({ type: "input", keys: this.keys });
+  }
+
+  stop() {
+    this.setKeys({});
+  }
+
+  get pos() {
+    return { x: this.self?.x, y: this.self?.y };
+  }
+
+  /** Hold a direction for ms milliseconds; returns distance travelled. */
+  async walk(keys, ms) {
+    const start = { ...this.pos };
+    this.setKeys(keys);
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      await delay(100);
+      this.send({ type: "input", keys: this.keys });
+      this.sendView();
+    }
+    this.stop();
+    await delay(120);
+    return Math.hypot(this.pos.x - start.x, this.pos.y - start.y);
+  }
+
+  /** Steer towards (x, y) with axis keys until within `tolerance` tiles or timeout. */
+  async walkTo(x, y, { tolerance = 0.6, timeout = 15000, until } = {}) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      if (until?.()) break;
+      const dx = x - this.self.x;
+      const dy = y - this.self.y;
+      if (Math.hypot(dx, dy) <= tolerance) break;
+      this.setKeys({
+        right: dx > tolerance * 0.5,
+        left: dx < -tolerance * 0.5,
+        down: dy > tolerance * 0.5,
+        up: dy < -tolerance * 0.5
+      });
+      this.sendView();
+      await delay(80);
+    }
+    this.stop();
+    await delay(100);
+    return Math.hypot(x - this.self.x, y - this.self.y);
+  }
+
+  /** Mod-only: jump to a position (requires the MOD_ACCOUNTS test mod). */
+  async modTeleport(x, y) {
+    const before = this.teleports.length;
+    this.send({ type: "modTeleport", x, y });
+    await this.waitUntil(() => this.teleports.length > before, { label: `modTeleport to ${x},${y}` });
+    await this.waitUntil(() => Math.hypot(this.self.x - x, this.self.y - y) < 2, { label: "position after teleport" });
+    this.sendView();
+  }
+
+  async requestChunksAround(radius = 1) {
+    const cs = 16;
+    const ccx = Math.floor(this.self.x / cs);
+    const ccy = Math.floor(this.self.y / cs);
+    const list = [];
+    for (let cy = ccy - radius; cy <= ccy + radius; cy += 1) for (let cx = ccx - radius; cx <= ccx + radius; cx += 1) list.push([cx, cy]);
+    this.send({ type: "requestChunks", chunks: list });
+    await this.waitUntil(() => list.every(([cx, cy]) => this.chunks.has(`${cx},${cy}`)), { label: "chunks", timeout: 10000 });
+    return list.map(([cx, cy]) => this.chunks.get(`${cx},${cy}`));
+  }
+
+  async snapshotsFor(ms) {
+    const before = this.messages.filter((m) => m.type === "snapshot").length;
+    await delay(ms);
+    return this.messages.filter((m) => m.type === "snapshot").length - before;
+  }
+
+  close() {
+    try {
+      this.ws?.close();
+    } catch {}
+  }
+}
+
+/** Run fn with a fresh server; always stops it and fails if the server logged errors. */
+export async function withServer(fn, env) {
+  const server = await startServer(env);
+  try {
+    await fn(server);
+    const errors = server.errors();
+    if (errors.length) throw new Error(`server logged errors:\n${errors.slice(0, 20).join("\n")}`);
+  } finally {
+    await server.stop();
+  }
+}

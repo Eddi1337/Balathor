@@ -2679,12 +2679,41 @@ process.on("SIGINT", () => {
   process.exit(0);
 });
 
+/**
+ * Moderator accounts come only from the MOD_ACCOUNTS env var (never from source):
+ *   MOD_ACCOUNTS="username:password[:characterName],other:password2"
+ * On every start the listed accounts are created or have their password reset to the
+ * configured one; any other account loses mod powers. Unset = no moderators.
+ */
+function parseModAccountsEnv(raw) {
+  const defs = [];
+  for (const entry of String(raw || "").split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const [username, password, modCharacterName] = trimmed.split(":");
+    const cleanName = sanitizeUsername(username);
+    const cleanPassword = sanitizePassword(password);
+    if (!cleanName || !cleanPassword || cleanPassword.length < 10) {
+      console.warn(`[mods] ignoring MOD_ACCOUNTS entry for "${username || "?"}" (need username:password with a 10+ character password)`);
+      continue;
+    }
+    defs.push({ username: cleanName, password: cleanPassword, modCharacterName: (modCharacterName || "").trim() || null });
+  }
+  return defs;
+}
+
+var modAccountDefsCache = null; // var: seedModAccounts() runs before this line
+function getModAccountDefs() {
+  if (!modAccountDefsCache) modAccountDefsCache = parseModAccountsEnv(process.env.MOD_ACCOUNTS);
+  return modAccountDefsCache;
+}
+function isConfiguredModKey(key) {
+  return getModAccountDefs().some((def) => def.username.toLowerCase() === key);
+}
+
 function seedModAccounts() {
-  const MOD_ACCOUNTS = [
-    { username: "mod_ed", password: "QAZ123wsx!", isMod: true, modCharacterName: "ed" }
-  ];
   let dirty = false;
-  for (const def of MOD_ACCOUNTS) {
+  for (const def of getModAccountDefs()) {
     const key = def.username.toLowerCase();
     const existing = accountStore.accounts[key];
     if (!existing) {
@@ -2693,18 +2722,35 @@ function seedModAccounts() {
         username: def.username,
         salt,
         passwordHash: hashPassword(def.password, salt),
-        isMod: def.isMod,
-        modCharacterName: def.modCharacterName || null,
+        isMod: true,
+        modCharacterName: def.modCharacterName,
         createdAt: Date.now(),
         updatedAt: Date.now(),
         character: null
       };
       dirty = true;
-    } else if (!existing.isMod) {
-      existing.isMod = def.isMod;
-      existing.modCharacterName = def.modCharacterName || null;
+      continue;
+    }
+    if (!verifyPassword(def.password, existing)) {
+      existing.salt = crypto.randomBytes(16).toString("hex");
+      existing.passwordHash = hashPassword(def.password, existing.salt);
       existing.updatedAt = Date.now();
       dirty = true;
+    }
+    if (!existing.isMod || existing.modCharacterName !== def.modCharacterName) {
+      existing.isMod = true;
+      existing.modCharacterName = def.modCharacterName;
+      existing.updatedAt = Date.now();
+      dirty = true;
+    }
+  }
+  for (const [key, account] of Object.entries(accountStore.accounts)) {
+    if (account?.isMod && !isConfiguredModKey(key)) {
+      account.isMod = false;
+      if (account.character) account.character.isMod = false;
+      account.updatedAt = Date.now();
+      dirty = true;
+      console.log(`[mods] revoked moderator powers from "${account.username}" (not in MOD_ACCOUNTS)`);
     }
   }
   if (dirty) {
@@ -3920,7 +3966,8 @@ function sanitizeShipShieldSections(shipOrClass = "skiff") {
   return defaults;
 }
 
-function shieldFacingFromInput(input = {}) {
+function shieldFacingFromInput(input) {
+  if (!input || typeof input !== "object") input = {};
   const dx = Number(input.right) - Number(input.left);
   const dy = Number(input.down) - Number(input.up);
   if (Math.abs(dx) > Math.abs(dy)) {
@@ -6952,8 +6999,25 @@ function handlePortalTravel(client) {
   broadcastSnapshot();
 }
 
+const MAX_CLIENT_BUFFER_BYTES = 1024 * 1024;
+const handlerErrorCounts = new Map();
+
+/** Log a handler exception without taking the server down (rate-limited per message). */
+function reportHandlerError(where, error) {
+  const key = `${where}:${error && error.message}`;
+  const seen = handlerErrorCounts.get(key) || 0;
+  handlerErrorCounts.set(key, seen + 1);
+  if (seen === 0 || seen % 1000 === 0) {
+    console.error(`[handler] ${where} failed (x${seen + 1}):`, error);
+  }
+}
+
 function receive(client, data) {
   client.buffer = Buffer.concat([client.buffer, data]);
+  if (client.buffer.length > MAX_CLIENT_BUFFER_BYTES) {
+    disconnect(client);
+    return;
+  }
   const decoded = decodeFrames(client.buffer);
   client.buffer = decoded.remaining;
 
@@ -6977,11 +7041,23 @@ function receive(client, data) {
       continue;
     }
 
-    handleMessage(client, frame.payload.toString("utf8"));
+    let raw = "";
+    try {
+      raw = frame.payload.toString("utf8");
+      handleMessage(client, raw);
+    } catch (error) {
+      // One malformed or unexpected message must never crash the server for everyone.
+      let type = "?";
+      try {
+        type = String(JSON.parse(raw)?.type).slice(0, 40);
+      } catch {}
+      reportHandlerError(`message "${type}"`, error);
+    }
   }
 }
 
-function inputHasActivity(keys = {}) {
+function inputHasActivity(keys) {
+  if (!keys || typeof keys !== "object") return false;
   return Boolean(
     keys.up ||
     keys.down ||
@@ -7006,6 +7082,22 @@ function isActivityMessage(message) {
   return true;
 }
 
+/**
+ * Real world coordinates stay well inside +-1e9 (the interior plane is the largest). Any
+ * bigger number in a client message is junk: drop it so handlers treat it as missing.
+ * Without this, finite-but-huge values (1e308) made coordinate loops spin forever
+ * (x + 1 === x), freezing the server for everyone.
+ */
+const MAX_MESSAGE_NUMBER = 1e9;
+function sanitizeMessageNumbers(message) {
+  for (const key of Object.keys(message)) {
+    const value = message[key];
+    if (typeof value === "number" && !(Math.abs(value) <= MAX_MESSAGE_NUMBER)) {
+      delete message[key];
+    }
+  }
+}
+
 function handleMessage(client, raw) {
   // Per-client rate limiting — drop burst traffic that would overwhelm the sim
   const nowMs = Date.now();
@@ -7025,6 +7117,10 @@ function handleMessage(client, raw) {
     send(client, { type: "serverMessage", message: "invalid_json" });
     return;
   }
+  if (!message || typeof message !== "object" || Array.isArray(message) || typeof message.type !== "string") {
+    return;
+  }
+  sanitizeMessageNumbers(message);
   if (isActivityMessage(message)) {
     client.lastActivityAt = nowMs;
   }
@@ -7579,7 +7675,17 @@ function handleAuth(client, message) {
     return;
   }
 
-  client.account = { key, username: account.username, isMod: Boolean(account.isMod), modCharacterName: account.modCharacterName || null };
+  // One live session per account: a new login takes over and the old connection is
+  // saved and closed. Two copies of one character could otherwise duplicate items
+  // and gold and overwrite each other's saves.
+  for (const other of [...clients.values()]) {
+    if (other !== client && other.account?.key === key) {
+      send(other, { type: "serverMessage", message: "logged_in_elsewhere" });
+      disconnect(other, "replaced");
+    }
+  }
+
+  client.account = { key, username: account.username, isMod: isConfiguredModKey(key) && Boolean(account.isMod), modCharacterName: account.modCharacterName || null };
   send(client, {
     type: "auth",
     ok: true,
@@ -15998,18 +16104,25 @@ function encodeFrame(payload, opcode = 1) {
   return Buffer.concat([header, payload]);
 }
 
+const WS_CLOSE_SESSION_REPLACED = 4001;
 function encodeCloseFrame(reason = null) {
-  if (reason === "idle") {
-    const reasonBytes = Buffer.from("idle_timeout");
+  const coded = reason === "idle"
+    ? [WS_CLOSE_IDLE_TIMEOUT, "idle_timeout"]
+    : reason === "replaced"
+      ? [WS_CLOSE_SESSION_REPLACED, "session_replaced"]
+      : null;
+  if (coded) {
+    const reasonBytes = Buffer.from(coded[1]);
     const payload = Buffer.alloc(2 + reasonBytes.length);
-    payload.writeUInt16BE(WS_CLOSE_IDLE_TIMEOUT, 0);
+    payload.writeUInt16BE(coded[0], 0);
     reasonBytes.copy(payload, 2);
     return encodeFrame(payload, 8);
   }
   return encodeFrame(Buffer.alloc(0), 8);
 }
 
-function normalizeInput(keys = {}) {
+function normalizeInput(keys) {
+  if (!keys || typeof keys !== "object") keys = {};
   return {
     up: Boolean(keys.up),
     down: Boolean(keys.down),
@@ -16025,7 +16138,8 @@ function normalizeInput(keys = {}) {
   };
 }
 
-function normalizeView(view = {}, player = null) {
+function normalizeView(view, player = null) {
+  if (!view || typeof view !== "object") view = {};
   const fallback = player ? defaultViewForPlayer(player) : { x: 0, y: 0, halfW: 22, halfH: 14 };
   const x = Number(view.x);
   const y = Number(view.y);

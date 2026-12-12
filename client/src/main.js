@@ -1561,8 +1561,11 @@ function connect(url) {
     }
     state.connected = false;
     const wasJoined = state.joined;
-    const idleClose = event.code === 4000 || event.reason === "idle_timeout" || state._manualReconnectRequired;
-    resetToConnection(idleClose ? "Disconnected for inactivity. Press Reconnect to return." : wasJoined ? "Realm connection closed" : "Unable to connect", {
+    // 4001: this account logged in from another window. Never auto-reconnect, or the two
+    // windows would keep kicking each other off.
+    const replaced = event.code === 4001 || event.reason === "session_replaced";
+    const idleClose = replaced || event.code === 4000 || event.reason === "idle_timeout" || state._manualReconnectRequired;
+    resetToConnection(replaced ? "Logged in from another window. Press Reconnect to play here." : idleClose ? "Disconnected for inactivity. Press Reconnect to return." : wasJoined ? "Realm connection closed" : "Unable to connect", {
       reconnectOnly: idleClose
     });
     if (idleClose) {
@@ -2085,8 +2088,12 @@ function handleServerMessage(message) {
       appendChat({
         kind: "system",
         name: "Realm",
-        text: "Only mod_ed can change world time"
+        text: "Only moderators can change world time"
       });
+    } else if (message.message === "logged_in_elsewhere") {
+      state._manualReconnectRequired = true;
+      clearTimeout(state._reconnectTimer);
+      appendChat({ kind: "system", name: "Realm", text: "This account just logged in from another window." });
     } else if (message.message === "idle_disconnect") {
       state._manualReconnectRequired = true;
       clearTimeout(state._reconnectTimer);
@@ -7850,7 +7857,32 @@ function render3DFrame() {
   });
 }
 
+/**
+ * Render loop. The next frame is always scheduled first, so an exception in any draw
+ * routine (a bad sprite, an unexpected snapshot field) costs one frame instead of
+ * freezing the game until reload. Errors are logged, rate-limited per message.
+ */
+const frameErrorLog = new Map();
 function frame(now) {
+  requestAnimationFrame(frame);
+  try {
+    renderFrame(now);
+  } catch (err) {
+    const key = String(err && err.message);
+    const seen = frameErrorLog.get(key) || 0;
+    frameErrorLog.set(key, seen + 1);
+    if (seen === 0 || seen % 600 === 0) {
+      console.error(`frame error (x${seen + 1}):`, err);
+    }
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+    } catch {}
+  }
+}
+
+function renderFrame(now) {
   const dt = Math.min(0.05, (now - state.lastFrame) / 1000);
   state.lastFrame = now;
   if (state.debugHud) {
@@ -7878,7 +7910,6 @@ function frame(now) {
   } else {
     draw();
   }
-  requestAnimationFrame(frame);
 }
 
 function updateCamera(dt) {
@@ -13101,6 +13132,13 @@ function drawStationObject(obj, sx, sy) {
   const h = Math.max(10, Number(obj.h || 12)) * TILE_SIZE;
   const x = sx - w / 2;
   const y = sy - h / 2;
+  // Walkable stations (Orbital Square) are built from real tiles by the server; painting
+  // the placeholder hull + vacuum haze on top hid every floor, wall and door. Only the
+  // decorative procedural stations out in space get a drawn body.
+  if (!obj.procedural) {
+    drawStationNameLabel(obj, sx, y);
+    return;
+  }
   ctx.save();
   drawEllipseShadow(x - 8, y + h * 0.68, w + 16, 10, 0.26);
   if (state.worldTheme === SCI_FI_THEME) {
@@ -13114,14 +13152,18 @@ function drawStationObject(obj, sx, sy) {
     drawSpaceStationSquare(x, y, w, h);
   }
   ctx.restore();
+  drawStationNameLabel(obj, sx, y);
+}
+
+function drawStationNameLabel(obj, sx, topY) {
   ctx.save();
   ctx.font = "bold 11px ui-sans-serif, system-ui";
   ctx.textAlign = "center";
   ctx.strokeStyle = "rgba(4,8,16,0.85)";
   ctx.lineWidth = 3;
   ctx.fillStyle = "#d2f6ff";
-  ctx.strokeText(obj.name || "Station", sx, y - 6);
-  ctx.fillText(obj.name || "Station", sx, y - 6);
+  ctx.strokeText(obj.name || "Station", sx, topY - 6);
+  ctx.fillText(obj.name || "Station", sx, topY - 6);
   ctx.restore();
 }
 
@@ -13365,13 +13407,12 @@ function drawStationCoreObject(obj, sx, sy) {
   g.addColorStop(1, "rgba(4, 12, 28, 0)");
   ctx.fillStyle = g;
   ctx.fillRect(x - 8, y - 8, w + 16, h + 16);
-  ctx.fillStyle = "rgba(12, 22, 40, 0.92)";
+  // Light tint only: the plaza's energy-panel floor is real tiles underneath.
+  ctx.fillStyle = "rgba(12, 22, 40, 0.18)";
   ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = `rgba(103, 240, 255, ${0.55 + pulse * 0.35})`;
   ctx.lineWidth = 3;
   ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
-  ctx.fillStyle = `rgba(103, 240, 255, ${0.25 + pulse * 0.2})`;
-  ctx.fillRect(x + w * 0.35, y + h * 0.35, w * 0.3, h * 0.3);
   ctx.restore();
 }
 

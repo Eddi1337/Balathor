@@ -12,6 +12,9 @@ services:
       # across on first start if /data has no world.sqlite yet.
       WORLD_DB_PATH: /data/world.sqlite
       LEGACY_WORLD_DB_PATH: /app/data/world.sqlite
+      # Moderators: "username:password[:characterName]" from /root/balathor/.env on the host
+      # (BALATHOR_MOD_ACCOUNTS=...). Never commit it. Unset = no moderators.
+      MOD_ACCOUNTS: ${BALATHOR_MOD_ACCOUNTS:-}
     ports:
       - "8082:8080"
     volumes:
