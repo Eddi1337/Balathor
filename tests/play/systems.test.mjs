@@ -600,3 +600,64 @@ test("camp chests can be looted once and restock later for the next adventurer",
     mod.close();
   }, { CHEST_REFILL_MS: "3000" });
 });
+
+test("a companion needs a home, then moves in and chats with you there", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    let comp = null;
+    for (const [x, y] of [[28, 50], [30, 30], [-30, 30], [0, 60], [30, -30], [-30, -30], [60, 0], [-60, 0], [0, -60]]) {
+      await mod.modTeleport(x, y);
+      mod.sendView(40, 30);
+      await delay(350);
+      comp = mod.messages.findLast((m) => m.type === "snapshot")?.npcs?.find((n) => n.bondTag);
+      if (comp) break;
+    }
+    assert.ok(comp, "found someone open to companionship");
+    const offerAt = async () => {
+      const now = mod.messages.findLast((m) => m.type === "snapshot").npcs.find((n) => n.id === comp.id) || comp;
+      await mod.modTeleport(now.x, now.y + 1.5);
+    };
+    await offerAt();
+    let s0 = mod.serverMessages.length;
+    mod.send({ type: "buyCompanion", npcId: comp.id, confirm: true });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "companion_need_house"), { label: "needs a home first" });
+
+    await mod.modTeleport(71, -52.5);
+    mod.send({ type: "buyBuilding", buildingX: 66, buildingY: -62 });
+    await mod.waitUntil(() => mod.self.homeBuildingKey === "66,-62", { label: "owns a home" });
+    await offerAt();
+    mod.send({ type: "buyCompanion", npcId: comp.id, confirm: true });
+    await mod.waitUntil(() => mod.self.houseCompanion?.npcId === comp.id, { label: "companion moved in" });
+
+    await mod.modTeleport(71, -52.5);
+    await mod.walk({ up: true }, 1300);
+    const m0 = mod.messages.length;
+    mod.send({ type: "houseCompanionAction", action: "chat" });
+    const chat = await mod.waitForMessage((m) => m.type === "houseCompanionChat" || (m.type === "serverMessage" && /companion/.test(m.message)), { label: "companion chat", from: m0 });
+    assert.equal(chat.type, "houseCompanionChat", `chats at home (${chat.message || ""})`);
+    assert.deepEqual(server.errors(), []);
+    mod.close();
+  });
+});
+
+test("fletching: walk to the fletcher, tap on the beat, earn gold and carry the arrows", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).createCharacter();
+    const shop = world.BUILDINGS.find((b) => b.type === "fletcher");
+    const left = await bot.pathTo(shop.x + shop.w / 2, shop.y + shop.h + 1, { tolerance: 1.5 });
+    assert.ok(left <= 2, "walked to the fletcher");
+    const m0 = bot.messages.length;
+    bot.send({ type: "interact" });
+    const game = await bot.waitForMessage((m) => m.type === "fletchingMinigame", { label: "fletching starts", from: m0 });
+    const gold0 = bot.self.gold;
+    for (let i = 0; i < game.totalShafts + 2 && !bot.messages.slice(m0).some((m) => m.type === "fletchingResult" && m.done); i += 1) {
+      await delay(game.beatIntervalMs / 2);
+      bot.send({ type: "fletchingTap", sessionId: game.sessionId });
+      await delay(60);
+    }
+    await bot.waitForMessage((m) => m.type === "fletchingResult" && m.done, { label: "fletching done", from: m0 });
+    await bot.waitUntil(() => bot.self.gold > gold0, { label: "earned gold for good shafts" });
+    await bot.waitUntil(() => bot.self.carryingArrows > 0, { label: "carrying arrows (drives the delivery HUD)" });
+    bot.close();
+  });
+});

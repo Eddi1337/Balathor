@@ -12253,6 +12253,8 @@ function emitSnapshot() {
           }
         : null,
       isMod: p.isMod || false,
+      // Drives the "deliver to archers" panel and the arrow bundle on the player's back.
+      carryingArrows: p.carryingArrows > 0 ? Math.round(p.carryingArrows) : 0,
       emote: (p.emote && p.emote.until > Date.now()) ? p.emote.kind : null,
       aboardShipId: typeof p.aboardShipId === "string" ? p.aboardShipId : null,
       shieldBuff: (p.shieldBuff && p.shieldBuff.expiresAt > Date.now())
