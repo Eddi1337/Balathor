@@ -27,7 +27,7 @@ test("an empty server uses no CPU and wakes as soon as someone connects", async 
     const bot = await new GameBot(server.url).createCharacter();
     health = await server.health();
     assert.equal(health.simulationPaused, false, "simulation awake with a player online");
-    assert.ok((await bot.walk({ right: true }, 500)) > 0.5, "the world responds immediately after waking");
+    assert.ok((await bot.canMove(500)) > 0.5, "the world responds immediately after waking");
     bot.close();
     await bot.waitUntil(() => bot.closed, { label: "closed" });
     await delay(300);

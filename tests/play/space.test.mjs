@@ -122,7 +122,7 @@ test("players can always get home from space and from a planet", async () => {
     bot.send({ type: "home" });
     await bot.waitUntil(() => world.worldIdAt(bot.self.x, bot.self.y) === "fantasy", { label: "home from a planet", timeout: 8000 });
     assert.equal(world.isBlockedCircle(bot.self.x, bot.self.y), false);
-    assert.ok((await bot.walk({ right: true }, 600)) > 1, "can walk after recalling home");
+    assert.ok((await bot.canMove(600, 1)) > 1, "can walk after recalling home");
     bot.close();
   });
 });

@@ -64,7 +64,7 @@ test("recalling home from aboard a boat leaves the player on solid ground in tow
     await delay(400);
     assert.notEqual(bot.self.ship?.boarded, true, "no longer aboard after recalling home");
     assert.equal(world.isBlockedCircle(bot.self.x, bot.self.y), false);
-    assert.ok((await bot.walk({ right: true }, 600)) > 1, "can walk normally in town afterwards");
+    assert.ok((await bot.canMove(600, 1)) > 1, "can walk normally in town afterwards");
     bot.close();
   });
 });

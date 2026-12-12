@@ -91,7 +91,7 @@ test("seafarer cave round trip: fantasy -> Boundless Ocean -> fantasy", async ()
     await delay(300);
     assert.equal(world.worldIdAt(bot.self.x, bot.self.y), "oceanus");
     assert.equal(world.isSwimmingAt(bot.self.x, bot.self.y), false, "arrive on land, not in the water");
-    assert.ok((await bot.walk({ right: true }, 700)) > 1, "can walk on the starter island");
+    assert.ok((await bot.canMove(700, 1)) > 1, "can walk on the starter island");
     assert.ok(bot.self.ship, "player has a boat in the ocean");
     bot.send({ type: "home" });
     await bot.waitUntil(() => world.worldIdAt(bot.self.x, bot.self.y) === "fantasy", { label: "home from the ocean", timeout: 8000 });

@@ -143,7 +143,7 @@ test("malformed and oversized WebSocket frames are survived", async () => {
     assert.ok(await healthWithin(server), "server healthy after frame abuse");
     // A normal player can still join and play.
     const bot = await new GameBot(server.url).createCharacter();
-    assert.ok((await bot.walk({ right: true }, 500)) > 0.5);
+    assert.ok((await bot.canMove(500)) > 0.5, "a normal player can still move");
     for (const s of [big, junk, unmasked]) s.destroy();
     bot.close();
   });
@@ -158,7 +158,7 @@ test("message flooding is rate limited without disconnecting well-behaved player
     assert.ok(await healthWithin(server), "server healthy under flood");
     const spamSeen = normal.messages.filter((m) => m.type === "chat" && String(m.text).startsWith("spam")).length;
     assert.ok(spamSeen < 200, `flood is throttled (${spamSeen} spam lines reached others)`);
-    assert.ok((await normal.walk({ right: true }, 500)) > 0.5, "other players keep playing normally");
+    assert.ok((await normal.canMove(500)) > 0.5, "other players keep playing normally");
     flooder.close();
     normal.close();
   });

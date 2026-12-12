@@ -59,7 +59,7 @@ test("mobs fight back and the player can die and respawn safely", async () => {
     await delay(500);
     assert.equal(world.isBlockedCircle(victim.self.x, victim.self.y), false, "respawn point is open");
     assert.ok(Math.hypot(victim.self.x - camp.x, victim.self.y - camp.y) > 20, "respawned away from the camp that killed them");
-    assert.ok((await victim.walk({ right: true }, 600)) > 0.8, "can move after respawning");
+    assert.ok((await victim.canMove(600, 0.8)) > 0.8, "can move after respawning");
     victim.close();
   });
 });

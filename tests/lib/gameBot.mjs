@@ -414,6 +414,17 @@ export class GameBot {
   }
 
   /** Hold a direction for ms milliseconds; returns distance travelled. */
+  /** "Can this player move?": walk each way in turn until one gets somewhere (a single
+   *  direction can be blocked, e.g. by the hub obelisk new characters spawn around). */
+  async canMove(ms = 500, enough = 0.5) {
+    let best = 0;
+    for (const dir of [{ right: true }, { left: true }, { down: true }, { up: true }]) {
+      best = Math.max(best, await this.walk(dir, ms));
+      if (best > enough) break;
+    }
+    return best;
+  }
+
   async walk(keys, ms) {
     const start = { ...this.pos };
     this.setKeys(keys);
