@@ -34,7 +34,9 @@ export function findChrome() {
   }) || null;
 }
 
-export async function launchBrowser({ width = 1280, height = 800 } = {}) {
+/** desktop: report a real mouse (fine pointer, hover) so the client uses its desktop layout;
+ *  headless Chrome otherwise reports hover: none and the game picks the phone layout. */
+export async function launchBrowser({ width = 1280, height = 800, desktop = false } = {}) {
   const binary = findChrome();
   if (!binary) return null;
   const port = await freePort();
@@ -52,6 +54,7 @@ export async function launchBrowser({ width = 1280, height = 800 } = {}) {
     "--mute-audio",
     "--autoplay-policy=no-user-gesture-required",
     "--no-sandbox",
+    ...(desktop ? ["--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4", "--touch-events=disabled"] : []),
     "about:blank"
   ], { stdio: "ignore" });
   // Never leave a headless Chrome (or its temp profile) behind when the test process exits.

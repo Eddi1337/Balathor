@@ -23008,6 +23008,9 @@ function makeDraggable(panel) {
 
   head.addEventListener("pointerdown", (e) => {
     if (e.target.closest("button, input, select, textarea, a, label")) return;
+    // On phones/tablets windows are bottom sheets pinned by CSS: dragging only cleared their
+    // bottom anchor, so a touch on the header made the sheet jump up the screen.
+    if (document.body.classList.contains("mobile")) return;
     e.preventDefault();
     head.setPointerCapture(e.pointerId);
     head.style.cursor = "grabbing";

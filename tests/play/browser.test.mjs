@@ -11,10 +11,12 @@ const chrome = findChrome();
 const MIN_FPS = process.env.CI ? 8 : 20;
 const skip = chrome ? false : "no Chrome/Chromium found (set BALATHOR_CHROME)";
 
-async function withGame(fn, { width = 1280, height = 800 } = {}) {
+// desktop: a real mouse (hover, fine pointer). Without it headless Chrome reports hover: none and
+// the client uses its phone layout, so desktop-only code paths would never be tested.
+async function withGame(fn, { width = 1280, height = 800, desktop = false } = {}) {
   const server = await startServer();
   const client = await startClient(server.url);
-  const browser = await launchBrowser({ width, height });
+  const browser = await launchBrowser({ width, height, desktop });
   const page = await browser.newPage();
   try {
     await page.goto(client.url);
@@ -131,7 +133,7 @@ test("new player signs up through the UI, creates a character and walks with the
   });
 });
 
-test("every world renders properly in the real client: town, space station, planet, ocean", { skip }, async () => {
+for (const layout of ["phone", "desktop"]) test(`every world renders properly in the real client (${layout} layout): town, space station, planet, ocean`, { skip }, async () => {
   await withGame(async ({ page }) => {
     await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
     const results = {};
@@ -166,7 +168,7 @@ test("every world renders properly in the real client: town, space station, plan
       assert.ok(results[name].edgeDensity >= min, `${name}: world detail is visible, not hidden under an overlay (edge density ${results[name].edgeDensity.toFixed(3)} < ${min})`);
     }
     assert.deepEqual(page.errors(), [], "no console errors in any world");
-  });
+  }, { desktop: layout === "desktop" });
 });
 
 test("a draw error costs one frame, not the whole game", { skip }, async () => {
@@ -466,6 +468,51 @@ test("phone: tapping the menu heading neither moves the menu nor logs you out", 
     await delay(1200);
     assert.equal(await page.eval(`state.joined`), true, "still logged in");
     assert.equal((await box()).top, before.top, "menu panel did not move");
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { width: 390, height: 844 });
+});
+
+test("desktop layout: windows drag with the mouse; Escape and chat work; no errors", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    assert.equal(await page.eval(`document.body.classList.contains("mobile")`), false, "desktop layout in use");
+    const mouse = (type, x, y, buttons = 1) => page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+    for (const [key, code, id, name] of [["b", "KeyB", "bagsPanel", "bags"], ["c", "KeyC", "equipmentPanel", "equipment"], ["t", "KeyT", "talentPanel", "talent"], ["l", "KeyL", "questPanel", "quests"]]) {
+      await page.holdKey(key, 60, code);
+      await page.waitFor(`state.activeWindow === "${name}"`, { label: `${name} open`, timeout: 3000 });
+      const g = await page.eval(`(() => { const p = document.getElementById("${id}"); const head = p.querySelector(PANEL_DRAG_HANDLE_SELECTOR); const pr = p.getBoundingClientRect(); const hr = head.getBoundingClientRect(); const hy = hr.top + hr.height / 2; let hx = hr.left + 8; for (let x = hr.left + 4; x < hr.right - 4; x += 6) { const e = document.elementFromPoint(x, hy); if (e && head.contains(e) && !e.closest("button, input, select, textarea, a, label")) { hx = x; break; } } return { left: pr.left, top: pr.top, hx, hy }; })()`);
+      await mouse("mouseMoved", g.hx, g.hy, 0);
+      await mouse("mousePressed", g.hx, g.hy);
+      for (let i = 1; i <= 6; i += 1) await mouse("mouseMoved", g.hx + i * 5, g.hy + i * 5);
+      await mouse("mouseReleased", g.hx + 30, g.hy + 30, 0);
+      await delay(150);
+      const end = await page.eval(`(({ left, top }) => ({ left, top }))(document.getElementById("${id}").getBoundingClientRect())`);
+      assert.deepEqual([Math.round(end.left - g.left), Math.round(end.top - g.top)], [30, 30], `${name} window follows a 30px drag`);
+      await page.holdKey("Escape", 60, "Escape");
+      await page.waitFor(`state.activeWindow === null && !state.menuOpen`, { label: `Escape closes ${name}`, timeout: 3000 });
+    }
+    await page.holdKey("Enter", 60, "Enter");
+    await page.waitFor(`document.activeElement === chatInput`, { label: "Enter focuses chat", timeout: 3000 });
+    await page.type("desktop hello");
+    await page.holdKey("Enter", 60, "Enter");
+    await page.waitFor(`[...document.querySelectorAll("#chatMessages > *")].some((e) => e.textContent.includes("desktop hello"))`, { label: "chat sent", timeout: 4000 });
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
+
+test("phone layout: touching a window's header does not make the sheet jump", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    await page.holdKey("b", 60, "KeyB");
+    await page.waitFor(`state.activeWindow === "bags"`, { label: "bags open", timeout: 3000 });
+    const top = () => page.eval(`Math.round(document.getElementById("bagsPanel").getBoundingClientRect().top)`);
+    const before = await top();
+    const h = await page.eval(`(() => { const r = document.getElementById("bagsPanel").querySelector(PANEL_DRAG_HANDLE_SELECTOR).getBoundingClientRect(); return { x: Math.round(r.left + 12), y: Math.round(r.top + r.height / 2) }; })()`);
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: h.x, y: h.y }] });
+    await delay(60);
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await delay(300);
+    assert.equal(await top(), before, "bottom sheet stays where it is");
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { width: 390, height: 844 });
 });
