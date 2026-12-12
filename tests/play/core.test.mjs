@@ -54,10 +54,15 @@ test("player moves in all four directions at a sane speed", async () => {
 
 test("diagonal movement is not faster than straight movement", async () => {
   await withServer(async (server) => {
-    const bot = await new GameBot(server.url).createCharacter();
-    // Out-and-back over the same ground so terrain speed bonuses cancel out.
-    const straight = ((await bot.walk({ right: true }, 800)) + (await bot.walk({ left: true }, 800))) / 2;
-    const diagonal = ((await bot.walk({ right: true, down: true }, 800)) + (await bot.walk({ left: true, up: true }, 800))) / 2;
+    const bot = await new GameBot(server.url).login("testmod", "test-mod-password");
+    // Open field (no NPCs or props in the way, unlike the busy spawn square). Best of each
+    // direction, so one bump into something cannot make straight look slow.
+    const at = async (keys) => {
+      await bot.modTeleport(60, 60);
+      return bot.walk(keys, 800);
+    };
+    const straight = Math.max(await at({ right: true }), await at({ left: true }), await at({ down: true }));
+    const diagonal = Math.max(await at({ right: true, down: true }), await at({ left: true, up: true }), await at({ left: true, down: true }));
     // An unnormalised diagonal would be ~1.41x faster.
     assert.ok(diagonal <= straight * 1.25, `diagonal ${diagonal.toFixed(2)} vs straight ${straight.toFixed(2)}`);
     bot.close();
