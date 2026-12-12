@@ -267,3 +267,45 @@ test("inside your own home: D still walks, U opens decorate, placed furniture is
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("a server restart (deploy) puts players straight back where they were", { skip }, async () => {
+  const net = await import("node:net");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const port = await new Promise((resolve) => {
+    const s = net.createServer().listen(0, () => {
+      const p = s.address().port;
+      s.close(() => resolve(p));
+    });
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "balathor-restart-"));
+  const env = { PORT: String(port), ACCOUNT_STORE_PATH: path.join(dir, "accounts.json"), WORLD_DB_PATH: path.join(dir, "world.sqlite") };
+  let server = await startServer(env);
+  const client = await startClient(server.url);
+  const browser = await launchBrowser();
+  const page = await browser.newPage();
+  try {
+    await page.goto(client.url);
+    await loginThroughUi(page, { username: `rs${Date.now() % 100000}`, password: "restart-pass-1", create: true });
+    await page.holdKey("d", 800, "KeyD");
+    await delay(1500); // let the position save
+    const before = await selfPos(page);
+    await server.stop();
+    await page.waitFor(`!state.joined`, { label: "client notices the server went away" });
+    server = await startServer(env);
+    await page.waitFor(`state.joined && state.players.get(state.selfId)`, { label: "rejoined by itself", timeout: 20000 });
+    const after = await selfPos(page);
+    assert.ok(Math.hypot(after.x - before.x, after.y - before.y) < 1.5, `back where they were (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
+    await page.holdKey("d", 600, "KeyD");
+    await delay(200);
+    assert.ok((await selfPos(page)).x > after.x + 0.8, "can play straight away");
+    const unexpected = page.errors().filter((e) => !/ERR_CONNECTION_REFUSED|WebSocket connection/.test(e));
+    assert.deepEqual(unexpected, [], "no errors besides the refused connection while it was down");
+  } finally {
+    page.close();
+    await browser.close();
+    await client.stop();
+    await server.stop();
+  }
+});

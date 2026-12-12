@@ -77,7 +77,8 @@ export async function freePort() {
 
 /** Start an isolated game server (fresh account store + world DB). Returns { port, url, stop, logs }. */
 export async function startServer(extraEnv = {}) {
-  const port = await freePort();
+  // extraEnv may pin PORT and the data paths (e.g. to restart "the same" server).
+  const port = extraEnv.PORT ? Number(extraEnv.PORT) : await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "balathor-play-"));
   const logs = [];
   const child = spawn(process.execPath, [path.join(ROOT, "server/src/index.js")], {
