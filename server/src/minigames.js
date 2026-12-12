@@ -49,7 +49,7 @@ function endSession(client, reason, reward = null) {
     reward
   });
   if (reward?.chat) {
-    deps.pushChat({ kind: "system", name: "Realm", text: reward.chat });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: reward.chat });
   }
   deps.saveClientCharacter(client);
   deps.broadcastSnapshot();
@@ -224,7 +224,7 @@ function startDarts(client, site) {
     endsAt: Date.now() + 120000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "You chalk your fingers and take aim at the dart board." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You chalk your fingers and take aim at the dart board." });
   deps.saveClientCharacter(client);
   return true;
 }
@@ -268,7 +268,7 @@ function startCards(client, site) {
     _draw: draw
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "You slide five gold into the pot at the card table." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You slide five gold into the pot at the card table." });
   deps.saveClientCharacter(client);
   return true;
 }
@@ -311,7 +311,7 @@ function startMemory(client, site) {
     endsAt: Date.now() + 180000
   };
   sendState(client, p._minigameSession, { hideValues: true });
-  deps.pushChat({ kind: "system", name: "Realm", text: "You lay out enchanted tiles on the pub table." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You lay out enchanted tiles on the pub table." });
   return true;
 }
 
@@ -355,7 +355,7 @@ function startScavenger(client, site) {
   const p = client.player;
   const stats = ensureMinigameStats(p);
   if (stats.flags.scavengerActive) {
-    deps.pushChat({ kind: "system", name: "Realm", text: "Your hunt is already underway — visit the marked realms." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Your hunt is already underway — visit the marked realms." });
     return true;
   }
   stats.flags.scavengerActive = true;
@@ -369,7 +369,7 @@ function startScavenger(client, site) {
     endsAt: Date.now() + 600000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "The wayfarer's board lists Oasis, Frost, and Ember — find each realm marker." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "The wayfarer's board lists Oasis, Frost, and Ember — find each realm marker." });
   deps.saveClientCharacter(client);
   return true;
 }
@@ -386,7 +386,7 @@ function visitScavengerMarker(client, site) {
   stats.flags.scavengerVisits[key] = true;
   const need = ["oasis", "frost", "ember"];
   const done = need.every((k) => stats.flags.scavengerVisits[k]);
-  deps.pushChat({ kind: "system", name: "Realm", text: `You mark ${key} on the wayfarer's slate.` });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `You mark ${key} on the wayfarer's slate.` });
   if (done) {
     stats.flags.scavengerActive = false;
     grantReward(client, { gold: 40, xp: 60, trophy: "realm_walker" });
@@ -408,7 +408,7 @@ function startTraining(client, site) {
     endsAt: Date.now() + 30000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "The straw dummy creaks — strike it for thirty seconds." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "The straw dummy creaks — strike it for thirty seconds." });
   return true;
 }
 
@@ -429,7 +429,7 @@ function startConsecration(client, site) {
     endsAt: Date.now() + 45000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "You trace a sanctum circle — hold it against the tide." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You trace a sanctum circle — hold it against the tide." });
   return true;
 }
 
@@ -443,7 +443,7 @@ function depositVault(client, site) {
   p.stats = p.stats || {};
   p.stats.speed = Math.max(1, (p.stats.speed || 1));
   grantReward(client, { gold: 25, trophy: "coin_bearer" });
-  deps.pushChat({ kind: "system", name: "Realm", text: "The vault accepts the heavy coin — your stride lightens." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "The vault accepts the heavy coin — your stride lightens." });
   deps.saveClientCharacter(client);
   deps.broadcastSnapshot();
   return true;
@@ -466,7 +466,7 @@ function startAppraisal(client, site) {
     endsAt: Date.now() + 60000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "The appraiser eyes your pack — guess its worth (send guess via game)." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "The appraiser eyes your pack — guess its worth (send guess via game)." });
   return true;
 }
 
@@ -498,7 +498,7 @@ function interactCourier(client, site) {
     if (site.id === "mg_courier_hub") {
       stats.flags.courierPackage = "hub";
       stats.flags.courierStage = 0;
-      deps.pushChat({ kind: "system", name: "Realm", text: "You hoist a sealed courier crate — deliver it through the stargate to orbit." });
+      deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You hoist a sealed courier crate — deliver it through the stargate to orbit." });
       deps.saveClientCharacter(client);
       return true;
     }
@@ -507,7 +507,7 @@ function interactCourier(client, site) {
   }
   if (site.id === "mg_courier_sci" && stats.flags.courierStage === 0) {
     stats.flags.courierStage = 1;
-    deps.pushChat({ kind: "system", name: "Realm", text: "Orbital customs stamp the crate — return through the gate to the hub." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Orbital customs stamp the crate — return through the gate to the hub." });
     deps.saveClientCharacter(client);
     return true;
   }
@@ -515,7 +515,7 @@ function interactCourier(client, site) {
     stats.flags.courierPackage = false;
     stats.flags.courierStage = 0;
     grantReward(client, { gold: 55, xp: 80, trophy: "star_courier" });
-    deps.pushChat({ kind: "system", name: "Realm", text: "Courier run complete — payment received." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Courier run complete — payment received." });
     deps.saveClientCharacter(client);
     return true;
   }
@@ -531,7 +531,7 @@ function startCaravanEscort(client, site) {
   }
   p.gold -= 3;
   p._caravanEscortUntil = Date.now() + 300000;
-  deps.pushChat({ kind: "system", name: "Realm", text: "You sign an escort charter — ride a caravan and fend off ambushes." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You sign an escort charter — ride a caravan and fend off ambushes." });
   deps.saveClientCharacter(client);
   return true;
 }
@@ -553,9 +553,9 @@ function startSeasonal(client, site) {
   if (token >= 3) {
     ensureMinigameStats(p).flags.hollowTokens = 0;
     grantReward(client, { gold: 35, xp: 50, trophy: "hollow_warden" });
-    deps.pushChat({ kind: "system", name: "Realm", text: "The hollow stone drinks your offering and blooms with pale light — a reward coalesces." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "The hollow stone drinks your offering and blooms with pale light — a reward coalesces." });
   } else {
-    deps.pushChat({ kind: "system", name: "Realm", text: `The stone hums (${token}/3 offerings this night).` });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `The stone hums (${token}/3 offerings this night).` });
   }
   deps.saveClientCharacter(client);
   return true;
@@ -570,7 +570,7 @@ function placeTrophy(client, site) {
   }
   const name = stats.trophies[stats.trophies.length - 1];
   stats.flags.displayedTrophy = name;
-  deps.pushChat({ kind: "system", name: "Realm", text: `You set the "${name}" trophy upon the pedestal.` });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `You set the "${name}" trophy upon the pedestal.` });
   deps.saveClientCharacter(client);
   deps.broadcastSnapshot();
   return true;
@@ -582,7 +582,7 @@ function touchRelay(client, site) {
   p._relayProgress = p._relayProgress || { next: 0, startedAt: Date.now() };
   if (idx !== p._relayProgress.next) {
     const need = p._relayProgress.next + 1;
-    deps.pushChat({
+    deps.pushChat({ toClient: client,
       kind: "system",
       name: "Realm",
       text: `Wrong checkpoint — touch post ${need} of 4 next (run the town perimeter ring clockwise from the northwest post).`
@@ -593,13 +593,13 @@ function touchRelay(client, site) {
   if (p._relayProgress.next >= 4) {
     grantReward(client, { gold: 20, xp: 30, trophy: "relay_runner", scoreKey: "relay_time", scoreValue: Date.now() - p._relayProgress.startedAt });
     p._relayProgress = null;
-    deps.pushChat({ kind: "system", name: "Realm", text: "Perimeter relay complete — you collect the runner's purse." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Perimeter relay complete — you collect the runner's purse." });
     deps.saveClientCharacter(client);
     deps.broadcastSnapshot();
   } else {
     const labels = ["northwest", "east avenue", "southeast lawn", "south gate"];
     const nextLabel = labels[p._relayProgress.next] || "next post";
-    deps.pushChat({
+    deps.pushChat({ toClient: client,
       kind: "system",
       name: "Realm",
       text: `Checkpoint ${idx + 1}/4 logged — run to the ${nextLabel} ring.`
@@ -617,16 +617,16 @@ function touchSwimBuoy(client, site) {
   const idx = site.swimIndex ?? 0;
   p._swimProgress = p._swimProgress || { next: 0, startedAt: Date.now() };
   if (idx !== p._swimProgress.next) {
-    deps.pushChat({ kind: "system", name: "Realm", text: "Touch the buoys in order while swimming." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Touch the buoys in order while swimming." });
     return true;
   }
   p._swimProgress.next += 1;
   if (p._swimProgress.next >= 4) {
     grantReward(client, { gold: 18, xp: 25, trophy: "river_fin", scoreKey: "swim_time", scoreValue: Date.now() - p._swimProgress.startedAt });
     p._swimProgress = null;
-    deps.pushChat({ kind: "system", name: "Realm", text: "Swim trial complete — you haul yourself ashore, richer." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Swim trial complete — you haul yourself ashore, richer." });
   } else {
-    deps.pushChat({ kind: "system", name: "Realm", text: `Buoy ${idx + 1} tagged — keep swimming.` });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `Buoy ${idx + 1} tagged — keep swimming.` });
   }
   deps.saveClientCharacter(client);
   return true;
@@ -635,13 +635,13 @@ function touchSwimBuoy(client, site) {
 function startDelivery(client, site) {
   const p = client.player;
   if (p._deliveryCrate) {
-    deps.pushChat({ kind: "system", name: "Realm", text: "You already carry a fletcher crate — deliver it to Oasis." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You already carry a fletcher crate — deliver it to Oasis." });
     return true;
   }
   p._deliveryCrate = true;
   p.stats = p.stats || {};
   p._deliverySpeedPenalty = (p.stats.speed || 1) * 0.75;
-  deps.pushChat({ kind: "system", name: "Realm", text: "You shoulder a crate of arrows — the weight slows you (reach Oasis drop)." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "You shoulder a crate of arrows — the weight slows you (reach Oasis drop)." });
   deps.saveClientCharacter(client);
   deps.broadcastSnapshot();
   return true;
@@ -656,7 +656,7 @@ function tryDeliveryDrop(client, site) {
   p._deliveryCrate = false;
   p._deliverySpeedPenalty = null;
   grantReward(client, { gold: 22, xp: 35 });
-  deps.pushChat({ kind: "system", name: "Realm", text: "Crate delivered — the fletcher pays you well." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Crate delivered — the fletcher pays you well." });
   deps.saveClientCharacter(client);
   deps.broadcastSnapshot();
   return true;
@@ -675,7 +675,7 @@ function startCampBounty(client, site) {
     endsAt: Date.now() + 90000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: `Camp bounty posted — clear ${site.campId} within ninety seconds.` });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `Camp bounty posted — clear ${site.campId} within ninety seconds.` });
   return true;
 }
 
@@ -691,7 +691,7 @@ function startTurret(client, site) {
   };
   globalMinigameEvents.turretPad = { x: site.x + 1.5, y: site.y + 1.5, until: Date.now() + 120000 };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "Defense pad online — hostiles inbound!" });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Defense pad online — hostiles inbound!" });
   return true;
 }
 
@@ -711,7 +711,7 @@ function startAsteroid(client, site) {
     endsAt: Date.now() + 90000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "Lane beacons lit — fly the asteroid corridor without hull breaches." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Lane beacons lit — fly the asteroid corridor without hull breaches." });
   return true;
 }
 
@@ -726,7 +726,7 @@ function startMining(client, site) {
     endsAt: Date.now() + 45000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "Mining rig whines — pulse the beam on the sweet spot." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Mining rig whines — pulse the beam on the sweet spot." });
   return true;
 }
 
@@ -755,7 +755,7 @@ function startShipRepair(client, ship, station) {
     endsAt: Date.now() + 45000
   };
   sendState(client, p._minigameSession);
-  deps.pushChat({ kind: "system", name: "Realm", text: "Repair station ready — time the planks against the damaged hull." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Repair station ready — time the planks against the damaged hull." });
   return true;
 }
 
@@ -806,16 +806,16 @@ function touchDungeonTerminal(client, site) {
   const idx = site.dungeonIndex ?? 0;
   p._dungeonProgress = p._dungeonProgress || { next: 0, startedAt: Date.now() };
   if (idx !== p._dungeonProgress.next) {
-    deps.pushChat({ kind: "system", name: "Realm", text: "Terminals must be synced in sequence — find the next hatch." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "Terminals must be synced in sequence — find the next hatch." });
     return true;
   }
   p._dungeonProgress.next += 1;
   if (p._dungeonProgress.next >= 3) {
     grantReward(client, { gold: 45, xp: 70, trophy: "ringforge_tech" });
     p._dungeonProgress = null;
-    deps.pushChat({ kind: "system", name: "Realm", text: "All hatches stabilized — emergency lock disengaged." });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "All hatches stabilized — emergency lock disengaged." });
   } else {
-    deps.pushChat({ kind: "system", name: "Realm", text: `Terminal ${idx + 1} synced — ${3 - p._dungeonProgress.next} remain.` });
+    deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `Terminal ${idx + 1} synced — ${3 - p._dungeonProgress.next} remain.` });
   }
   deps.saveClientCharacter(client);
   return true;
@@ -864,7 +864,7 @@ function onChestLoot(client, chest) {
   const p = client.player;
   p._heavyCoin = true;
   deps.send(client, { type: "minigameDebuff", debuff: "heavy_coin" });
-  deps.pushChat({ kind: "system", name: "Realm", text: "A curse clings to the loot — a heavy coin slows you. Deposit it at the town vault." });
+  deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: "A curse clings to the loot — a heavy coin slows you. Deposit it at the town vault." });
   deps.saveClientCharacter(client);
   if (!p._minigameSession) {
     const seq = [0, 1, 2, 3][Math.floor(Math.random() * 4)];
@@ -949,7 +949,7 @@ function tick(now) {
       const cp = d.checkpoints[d.next];
       if (cp && Math.hypot(p.x - cp.x, p.y - cp.y) < 3.5) {
         d.next += 1;
-        deps.pushChat({ kind: "system", name: "Realm", text: `Beacon ${d.next} passed.` });
+        deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `Beacon ${d.next} passed.` });
         if (d.next >= d.checkpoints.length) {
           grantReward(client, { gold: 50, xp: 65, trophy: "lane_ace" });
           endSession(client, "complete", { chat: "Asteroid lane cleared — prize wired to your account.", gold: 50 });

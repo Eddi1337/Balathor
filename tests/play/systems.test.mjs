@@ -395,3 +395,56 @@ test("buy a home, furnish it, use the chest, and find it all again after reloggi
     mod.close();
   });
 });
+
+// ── Group dungeons ────────────────────────────────────────────────────────────
+const groupDungeonsModule = require("../../server/src/groupDungeons.js");
+
+async function enterGroupDungeon(bot, entrance) {
+  await bot.modTeleport(entrance.x, entrance.y + 2);
+  let m0 = bot.messages.length;
+  bot.send({ type: "interact" });
+  const offer = await bot.waitForMessage((m) => m.type === "groupDungeonOffer", { label: "dungeon offer", from: m0 });
+  assert.equal(offer.dungeonId, entrance.dungeonId);
+  m0 = bot.messages.length;
+  bot.send({ type: "groupDungeonConfirm", dungeonId: offer.dungeonId });
+  await bot.waitForMessage((m) => m.type === "groupDungeonEntered", { label: "entered dungeon", from: m0 });
+  await bot.waitUntil(() => groupDungeonsModule.pointInsideGroupDungeon(bot.self.x, bot.self.y), { label: "inside the instance" });
+}
+
+test("group dungeon: enter solo, find monsters, and a relog brings you back to the entrance", async () => {
+  await withServer(async (server) => {
+    const entrance = groupDungeonsModule.GROUP_DUNGEON_ENTRANCES[0];
+    let mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    await enterGroupDungeon(mod, entrance);
+    mod.sendView();
+    await mod.waitUntil(() => (mod.messages.findLast((m) => m.type === "snapshot")?.mobs || []).length > 0, { label: "monsters in the dungeon" });
+    mod.close();
+    await mod.waitUntil(() => mod.closed, { label: "closed" });
+    // The instance ends with its last player: logging back in must not strand you in it.
+    mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    assert.equal(groupDungeonsModule.pointInsideGroupDungeon(mod.self.x, mod.self.y), false, "not left inside a dead instance");
+    assert.ok(Math.hypot(mod.self.x - entrance.x, mod.self.y - entrance.y) < 4, `back at the entrance (${mod.self.x},${mod.self.y})`);
+    assert.ok((await mod.walk({ down: true }, 600)) > 0.5, "can walk away");
+    mod.close();
+  });
+});
+
+test("personal messages stay personal: others do not see your waypoint, dungeon or bench chat", async () => {
+  await withServer(async (server) => {
+    const watcher = await new GameBot(server.url).createCharacter();
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const w0 = watcher.messages.length;
+    const forest = { x: 28, y: -148 }; // Bracken Post Camp waypoint
+    await mod.modTeleport(forest.x + 1, forest.y + 1);
+    await mod.waitUntil(() => mod.messages.some((m) => m.type === "chat" && /Waypoint discovered: Bracken/.test(m.text)), { label: "mod discovers a waypoint" });
+    await enterGroupDungeon(mod, groupDungeonsModule.GROUP_DUNGEON_ENTRANCES[0]);
+    await delay(500);
+    const leaked = watcher.messages.slice(w0).filter((m) => m.type === "chat" && m.kind === "system").map((m) => m.text);
+    assert.deepEqual(leaked.filter((t) => /Waypoint discovered|descends into/.test(t)), [], `watcher saw: ${JSON.stringify(leaked)}`);
+    // A newcomer's chat history does not carry them either.
+    const late = await new GameBot(server.url).createCharacter();
+    const history = late.messages.filter((m) => m.type === "chat" || Array.isArray(m.chat)).flatMap((m) => m.chat || [m]).map((m) => m.text);
+    assert.deepEqual(history.filter((t) => /Waypoint discovered: Bracken|descends into/.test(t || "")), []);
+    for (const b of [watcher, mod, late]) b.close();
+  });
+});

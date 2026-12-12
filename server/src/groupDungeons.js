@@ -191,6 +191,7 @@ function createGroupDungeonSystem(deps) {
     getGroupDungeonInstance,
     getGroupDungeonTileAt,
     pointInsideGroupDungeon,
+    groupDungeonDefAt,
     getGroupDungeonDefs: () => GROUP_DUNGEON_DEFS
   };
 }
@@ -473,7 +474,7 @@ function enterInstance(client, instance) {
   });
   _deps.streamChunks(client, nearbyChunksAround(landing.x, landing.y, 3));
   _deps.broadcastSnapshot();
-  _deps.pushChat({
+  _deps.pushChat({ toClient: client,
     kind: "system",
     name: "Realm",
     text: `Your party descends into ${instance.def.name} (${instance.partySize}-player run). Slay the ${instance.def.bossName} to escape.`
@@ -632,7 +633,7 @@ function onGroupDungeonPlayerDeath(client) {
     skipChat: true
   });
   _deps.streamChunks(client, nearbyChunksAround(p.x, p.y, 3));
-  _deps.pushChat({ kind: "system", name: "Realm", text: `You are carried out of ${instance.def.name}. Your allies fight on.` });
+  _deps.pushChat({ toClient: client, kind: "system", name: "Realm", text: `You are carried out of ${instance.def.name}. Your allies fight on.` });
   maybeReapInstance(instance);
   return true;
 }
@@ -666,9 +667,27 @@ function maybeReapInstance(instance) {
 // ── Tick — AoE ring mechanic + timeout ───────────────────────────────────────
 
 function tickGroupDungeons(now) {
+  // Anyone who left an instance some other way (home recall, waypoint, mod teleport...)
+  // is no longer a member: otherwise the instance lingers and its timeout later yanks
+  // them from wherever they are back to the dungeon entrance.
+  for (const c of _deps.clients.values()) {
+    const p = c.player;
+    const instId = p?._activeGroupDungeonInstId;
+    if (!instId || pointInsideGroupDungeon(p.x, p.y)) continue;
+    p._activeGroupDungeonInstId = null;
+    const instance = groupInstances.get(instId);
+    if (instance) {
+      instance.memberKeys.delete(c.account?.key || p.id);
+      maybeReapInstance(instance);
+    }
+  }
   for (const instance of groupInstances.values()) {
     if (now > instance.expiresAt) {
-      _deps.pushChat({ kind: "system", name: "Realm", text: `${instance.def.name} instance timed out.` });
+      for (const c of _deps.clients.values()) {
+        if (c.player?._activeGroupDungeonInstId === instance.id) {
+          _deps.pushChat({ toClient: c, kind: "system", name: "Realm", text: `${instance.def.name} instance timed out.` });
+        }
+      }
       exitAllPlayers(instance, "timeout");
       teardownInstance(instance);
       continue;
@@ -744,6 +763,19 @@ function pointInsideGroupDungeon(x, y) {
     }
   }
   return false;
+}
+
+/** The dungeon definition whose instance area contains (x, y), or null. */
+function groupDungeonDefAt(x, y) {
+  if (!pointInsideGroupDungeon(x, y)) return null;
+  for (let d = 0; d < GROUP_DUNGEON_DEFS.length; d += 1) {
+    const def = GROUP_DUNGEON_DEFS[d];
+    for (let slot = 0; slot < GROUP_DUNGEON_SLOTS; slot += 1) {
+      const origin = instanceOrigin(d, slot);
+      if (Math.abs(x - origin.x) <= def.halfW + 2 && Math.abs(y - origin.y) <= def.halfH + 2) return def;
+    }
+  }
+  return null;
 }
 
 function isInGroupDungeon(player) {
@@ -862,5 +894,6 @@ module.exports = {
   GROUP_DUNGEON_SPACING,
   GROUP_DUNGEON_SLOTS,
   pointInsideGroupDungeon,
+  groupDungeonDefAt,
   getGroupDungeonTileAt
 };

@@ -5030,7 +5030,7 @@ function handleBuyCompanion(client, message) {
   registerCompanionSold(tpl.id);
   saveClientCharacter(client);
   broadcastSnapshot();
-  pushChat({
+  pushChat({ toClient: client,
     kind: "system",
     name: "Realm",
     text: `${tpl.name} moves into your house and waits beside the hearth whenever you step inside.`,
@@ -6835,7 +6835,7 @@ function enterCaveDungeon(client, dungeon) {
   send(client, { type: "serverMessage", message: "dungeon_entered", dungeonName: dungeon.name });
   streamChunks(client, nearbyChunks(player.x, player.y, 3));
   broadcastSnapshot();
-  pushChat({
+  pushChat({ toClient: client,
     kind: "system",
     name: "Realm",
     text: `You descend into ${dungeon.name}. Defeat the guardian to find your way back.`
@@ -6866,7 +6866,7 @@ function exitDungeonAfterBoss(client, dungeon) {
   });
   streamChunks(client, nearbyChunks(player.x, player.y, 3));
   broadcastSnapshot();
-  pushChat({
+  pushChat({ toClient: client,
     kind: "system",
     name: "Realm",
     text: `The guardian of ${dungeon.name} falls — a warm draft carries you back to the cave mouth.`
@@ -7544,7 +7544,7 @@ function handleMessage(client, raw) {
         registerCompanionSold(npc.id);
         saveClientCharacter(client);
         broadcastSnapshot();
-        pushChat({
+        pushChat({ toClient: client,
           kind: "system", name: "Realm",
           text: `${npc.name} smiles warmly. "I'll find my way to your hearth."`,
         });
@@ -7559,7 +7559,7 @@ function handleMessage(client, raw) {
     p.flirtFollowNpcId = npc.id;
     saveClientCharacter(client);
     broadcastSnapshot();
-    pushChat({
+    pushChat({ toClient: client,
       kind: "system", name: "Realm",
       text: `${npc.name} smiles and falls into step beside you.`,
     });
@@ -7788,6 +7788,13 @@ function joinWorld(client, message, savedCharacter = null) {
         y: clampNumber(savedCharacter.y, -SHIP_COORD_LIMIT, SHIP_COORD_LIMIT, fallbackSpawn.y)
       }
     : fallbackSpawn;
+  // Group dungeon instances end when their last player leaves (or the server restarts), so
+  // logging back in there would strand the player in an empty, sealed instance.
+  const strandedInDungeon = savedCharacter ? groupDungeons?.groupDungeonDefAt(spawn.x, spawn.y) : null;
+  if (strandedInDungeon) {
+    spawn.x = strandedInDungeon.entranceX;
+    spawn.y = strandedInDungeon.entranceY + 2;
+  }
   const torsoColor = sanitizeColor(message.torsoColor || message.primary, "#5cc8ff");
   const weaponColor = sanitizeColor(message.weaponColor || message.accent, "#ffd166");
   const baseTorsoStyle = sanitizeChoice(message.torsoStyle, TORSO_STYLE_IDS, "tunic");
@@ -10380,7 +10387,7 @@ function learnProfessionFromNpc(client, npc) {
       message: "profession_learned",
       professionName: def.name
     });
-    pushChat({ kind: "system", name: "Realm", text: `${npc.name} teaches you ${def.name}.` });
+    pushChat({ toClient: client, kind: "system", name: "Realm", text: `${npc.name} teaches you ${def.name}.` });
     broadcastSnapshot();
   } else {
     startProfessionMinigame(client, professionId, npc.name || def.name);
@@ -10411,7 +10418,7 @@ function startProfessionMinigame(client, professionId, sourceName = "workbench")
   player.professions = sanitizeProfessions(player.professions || {});
   if (!player.professions[professionId]) {
     send(client, { type: "serverMessage", message: "profession_unknown", professionName: def.name });
-    pushChat({ kind: "system", name: "Realm", text: `Learn ${def.name} from a trainer before using the ${sourceName}.` });
+    pushChat({ toClient: client, kind: "system", name: "Realm", text: `Learn ${def.name} from a trainer before using the ${sourceName}.` });
     return true;
   }
   const now = Date.now();
@@ -10575,7 +10582,7 @@ function handleInteract(client, message = {}) {
       /** Sit until voluntary movement clears it on client; server echoes position each snapshot. */
       send(client, { type: "roadsideRest", seatBench: true });
       broadcastSnapshot();
-      pushChat({
+      pushChat({ toClient: client,
         kind: "system",
         name: "Realm",
         text: "You rest awhile on the bench."
@@ -10600,7 +10607,7 @@ function handleInteract(client, message = {}) {
       });
       saveClientCharacter(client);
       broadcastSnapshot();
-      pushChat({
+      pushChat({ toClient: client,
         kind: "system",
         name: "Realm",
         text: "You flip a gold coin into the fountain — it rings once and vanishes in the shimmer."
@@ -10619,7 +10626,7 @@ function handleInteract(client, message = {}) {
     } else if (roadside.kind.includes("table")) {
       vibe = "You linger at the roadside table.";
     }
-    pushChat({
+    pushChat({ toClient: client,
       kind: "system",
       name: "Realm",
       text: vibe
@@ -10709,7 +10716,7 @@ function handleFletcherBuildingInteract(client, message) {
   // If player is carrying arrows, just remind them to deliver
   if ((player.carryingArrows || 0) > 0) {
     send(client, { type: "serverMessage", message: "fletcher_carrying_already" });
-    pushChat({ kind: "system", name: "Realm", text: `You're already carrying ${player.carryingArrows} arrows. Deliver them to wall archers first!` });
+    pushChat({ toClient: client, kind: "system", name: "Realm", text: `You're already carrying ${player.carryingArrows} arrows. Deliver them to wall archers first!` });
     return true;
   }
 
@@ -10721,7 +10728,7 @@ function handleFletcherBuildingInteract(client, message) {
   // Cooldown check
   if ((player._fletcherPickupAt || 0) + FLETCHER_PICKUP_COOLDOWN_MS > now) {
     const secsLeft = Math.ceil(((player._fletcherPickupAt || 0) + FLETCHER_PICKUP_COOLDOWN_MS - now) / 1000);
-    pushChat({ kind: "system", name: "Realm", text: `The fletcher needs ${secsLeft}s to prepare more arrows.` });
+    pushChat({ toClient: client, kind: "system", name: "Realm", text: `The fletcher needs ${secsLeft}s to prepare more arrows.` });
     return true;
   }
 
@@ -10787,7 +10794,7 @@ function handleFletchingTap(client, message) {
       saveClientCharacter(client);
     }
     send(client, { type: "fletchingResult", sessionId: game.sessionId, quality, gold, totalGold: game.goldEarned, arrows: FLETCHER_ARROW_PICKUP_COUNT, done: true });
-    pushChat({ kind: "system", name: "Realm", text: `Fletching done! Earned ${game.goldEarned} gold. You have ${FLETCHER_ARROW_PICKUP_COUNT} arrows — deliver them to wall archers!` });
+    pushChat({ toClient: client, kind: "system", name: "Realm", text: `Fletching done! Earned ${game.goldEarned} gold. You have ${FLETCHER_ARROW_PICKUP_COUNT} arrows — deliver them to wall archers!` });
     broadcastSnapshot();
   } else {
     send(client, { type: "fletchingResult", sessionId: game.sessionId, quality, gold, shaft: game.shaft, totalShafts: game.totalShafts, done: false });
@@ -10846,7 +10853,7 @@ function handleProfessionTap(client, message) {
       product: def.product,
       professionLevel: profession?.level || 1
     });
-    pushChat({ kind: "system", name: "Realm", text: `${def.name} task complete. Produced ${def.product}, earned ${game.goldEarned} gold, level ${profession?.level || 1}.` });
+    pushChat({ toClient: client, kind: "system", name: "Realm", text: `${def.name} task complete. Produced ${def.product}, earned ${game.goldEarned} gold, level ${profession?.level || 1}.` });
     broadcastSnapshot();
   } else {
     send(client, {
@@ -10884,7 +10891,7 @@ function handleArrowDelivery(client, message) {
   saveClientCharacter(client);
 
   send(client, { type: "arrowDelivered", delivered: deliver, goldEarned, remaining: player.carryingArrows });
-  pushChat({ kind: "system", name: "Realm", text: `Delivered ${deliver} arrows → +${goldEarned} gold! ${player.carryingArrows > 0 ? `${player.carryingArrows} arrows left to deliver.` : "Quiver empty — pick up more from a fletcher."}` });
+  pushChat({ toClient: client, kind: "system", name: "Realm", text: `Delivered ${deliver} arrows → +${goldEarned} gold! ${player.carryingArrows > 0 ? `${player.carryingArrows} arrows left to deliver.` : "Quiver empty — pick up more from a fletcher."}` });
   broadcastSnapshot();
   return true;
 }
@@ -11042,7 +11049,7 @@ function handleUseItem(client, message) {
     saveClientCharacter(client);
     broadcastSnapshot();
     send(client, { type: "serverMessage", message: "item_used", itemName: item.name });
-    pushChat({
+    pushChat({ toClient: client,
       kind: "system",
       name: "Realm",
       text: `The room spins shut. You stir on your boards — ${tpl.name} hums softly and claims the spare pillow.`,
@@ -11263,7 +11270,7 @@ function discoverWaypointsNear(client) {
     const dist = Math.hypot(p.x - node.x, p.y - node.y);
     if (dist <= WAYPOINT_DISCOVER_RADIUS) {
       p.unlockedWaypoints.push(node.id);
-      pushChat({ kind: "system", name: "Realm", text: `Waypoint discovered: ${node.name}!` });
+      pushChat({ toClient: client, kind: "system", name: "Realm", text: `Waypoint discovered: ${node.name}!` });
       discovered = true;
     }
   }
@@ -11694,7 +11701,11 @@ function handleChat(client, message) {
   companionAiOnPlayerChat(client, text);
 }
 
-function pushChat({ kind, fromId = null, name, text, x = null, y = null, modChatTag = null }) {
+/**
+ * Post a chat line. System lines go to everyone and into the shared history, so personal
+ * feedback ("You rest on the bench") must pass `toClient`: it then goes to that player only.
+ */
+function pushChat({ kind, fromId = null, name, text, x = null, y = null, modChatTag = null, toClient = null }) {
   const message = {
     type: "chat",
     id: crypto.randomUUID(),
@@ -11708,6 +11719,11 @@ function pushChat({ kind, fromId = null, name, text, x = null, y = null, modChat
   };
   if (typeof modChatTag === "string" && modChatTag.trim()) {
     message.modChatTag = modChatTag.trim();
+  }
+
+  if (toClient) {
+    send(toClient, message);
+    return;
   }
 
   chatHistory.push(message);
