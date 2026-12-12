@@ -291,6 +291,10 @@ test("talents, ability bar, spell casting and talent reset work for every class"
       await bot.waitUntil(() => bot.self.talents?.[talent] && bot.self.talentPoints === 0, { label: `${classId}: learned ${talent}` });
       bot.send({ type: "setAbilitySlot", slot: 0, spellId: talent });
       await bot.waitUntil(() => bot.self.abilityBar?.[0] === talent, { label: `${classId}: ${talent} on the bar` });
+      bot.send({ type: "swapAbilitySlots", fromSlot: 0, toSlot: 3 });
+      await bot.waitUntil(() => bot.self.abilityBar?.[3] === talent && !bot.self.abilityBar?.[0], { label: `${classId}: dragged to slot 4` });
+      bot.send({ type: "swapAbilitySlots", fromSlot: 3, toSlot: 0 });
+      await bot.waitUntil(() => bot.self.abilityBar?.[0] === talent, { label: `${classId}: dragged back` });
       let m0 = bot.messages.length;
       bot.send({ type: "castSpell", spellId: talent });
       await bot.waitForMessage((m) => m.type === "spellCast", { label: `${classId}: cast ${talent}`, from: m0 });
