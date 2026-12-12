@@ -2609,6 +2609,12 @@ function handleServerMessage(message) {
 
   if (message.type === "buildingBought") {
     state.buildingOwnership.set(`${message.buildingX},${message.buildingY}`, message.ownerName);
+    // Buying a home used to give no confirmation at all: the panel just closed.
+    const buyer = state.players.get(state.selfId);
+    if (buyer && message.ownerName === buyer.name) {
+      const lot = findBuildingLot(message.buildingX, message.buildingY);
+      appendChat({ kind: "system", name: "Realm", text: `${lot?.name || "The house"} is yours! Walk in through the door; your chest is inside.` });
+    }
     if (
       state.buyHouseOffer &&
       state.buyHouseOffer.buildingX === message.buildingX &&
@@ -2672,7 +2678,11 @@ var SERVER_MESSAGE_TEXT = {
   group_dungeon_cooldown: () => "That dungeon was just run. Try again in a little while.",
   group_dungeon_no_slots: () => "Every instance of that dungeon is busy. Try again soon.",
   no_fishing_session: () => "You are not fishing right now.",
-  nothing_nearby: () => "That chest is empty.",
+  nothing_nearby: () => "Nothing to use here.",
+  chest_empty: () => "That chest is empty.",
+  chest_too_far: () => "Move closer to the chest.",
+  item_gone: () => "Someone already picked that up.",
+  item_too_far: () => "Move closer to pick that up.",
   recipe_unknown: () => "You don't know that recipe.",
   station_not_found: () => "There is no crafting station here.",
   station_too_far: () => "Move closer to the crafting station.",

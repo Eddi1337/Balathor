@@ -7463,14 +7463,14 @@ function handleMessage(client, raw) {
     }
     const chest = chests.find((ch) => ch.id === chestId && !ch.opened);
     if (!chest) {
-      send(client, { type: "serverMessage", message: "nothing_nearby" });
+      send(client, { type: "serverMessage", message: "chest_empty" });
       return;
     }
     if (
       Math.hypot(chest.x - client.player.x, chest.y - client.player.y)
       > INTERACT_RADIUS + 0.38
     ) {
-      send(client, { type: "serverMessage", message: "nothing_nearby" });
+      send(client, { type: "serverMessage", message: "chest_too_far" });
       return;
     }
     lootWorldChest(client, chest);
@@ -10999,7 +10999,7 @@ function handlePickupGroundItem(client, message) {
 
   const ground = groundItems.find((item) => item.id === message.groundItemId);
   if (!ground || Math.hypot(ground.x - client.player.x, ground.y - client.player.y) > INTERACT_RADIUS + 0.35) {
-    send(client, { type: "serverMessage", message: "nothing_nearby" });
+    send(client, { type: "serverMessage", message: ground ? "item_too_far" : "item_gone" });
     return;
   }
 

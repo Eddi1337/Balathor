@@ -697,3 +697,27 @@ test("group dungeon through the UI: E at the entrance, Enter, and recalling home
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("buy a home through the UI: E at the sign, Buy, and chat confirms it; E with nothing around says so", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const { createRequire } = await import("node:module");
+    const world = createRequire(import.meta.url)("../../server/src/world.js");
+    const home = world.BUILDINGS.find((b) => b.forSale && b.x === 66 && b.y === -62);
+    assert.ok(home, "Bluebell Cottage is for sale");
+    await page.eval(`send({ type: "modTeleport", x: ${home.x - 0.5}, y: ${home.y + home.h + 0.6} }); true`);
+    await delay(1000);
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`!buyHousePanel.classList.contains("hidden")`, { label: "buy window", timeout: 4000 });
+    await page.eval(`document.getElementById("buyHouseConfirm").click(); true`);
+    await page.waitFor(`state.players.get(state.selfId).homeBuildingKey === "${home.x},${home.y}"`, { label: "owns the house", timeout: 5000 });
+    const chatText = () => page.eval(`[...document.querySelectorAll("#chatMessages > *")].map((e) => e.textContent).join("\\n")`);
+    await page.waitFor(`[...document.querySelectorAll("#chatMessages > *")].some((e) => e.textContent.includes("is yours"))`, { label: "purchase confirmed in chat", timeout: 3000 });
+    assert.equal(await page.eval(`buyHousePanel.classList.contains("hidden")`), true, "buy window closed");
+    // Now that the house is ours, E here has nothing to do: the reply must not talk about a chest.
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`[...document.querySelectorAll("#chatMessages > *")].some((e) => e.textContent.includes("Nothing to use here"))`, { label: "nothing-nearby reply", timeout: 3000 });
+    assert.ok(!(await chatText()).includes("chest is empty"), "no talk of an empty chest");
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
