@@ -62,7 +62,8 @@ export async function launchBrowser({ width = 1280, height = 800 } = {}) {
   process.once("exit", cleanup);
   child.once("exit", () => process.removeListener("exit", cleanup));
   let version;
-  for (let i = 0; i < 100; i += 1) {
+  // Up to 30 s: a cold Chrome start on a busy CI machine can take well over 10 s.
+  for (let i = 0; i < 300 && child.exitCode === null; i += 1) {
     try {
       version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
       break;
@@ -85,7 +86,10 @@ export async function launchBrowser({ width = 1280, height = 800 } = {}) {
     async close() {
       child.kill("SIGKILL");
       await new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once("exit", resolve)));
-      fs.rmSync(profile, { recursive: true, force: true });
+      // Chrome's helper processes can still be writing to the profile for a moment.
+      try {
+        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      } catch {}
     }
   };
 }
