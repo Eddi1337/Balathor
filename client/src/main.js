@@ -2354,6 +2354,8 @@ function handleServerMessage(message) {
       const fname = message.message.slice("bought_furniture:".length);
       appendChat({ kind: "system", name: "Realm", text: `Bought ${fname}. Open your house and press D to decorate!` });
       if (state.activeWindow === "decorate") refreshDecorateOwnedList();
+    } else if (SERVER_MESSAGE_TEXT[message.message]) {
+      appendChat({ kind: "system", name: "Realm", text: SERVER_MESSAGE_TEXT[message.message](message) });
     } else if (message.itemName) {
       appendChat({ kind: "system", name: "Realm", text: `${message.itemName}` });
     }
@@ -2652,6 +2654,30 @@ function handleServerMessage(message) {
     return;
   }
 }
+
+// Replies the server sends that used to have no text, so the player got silence (pressing E at
+// the vault with no coin, the trophy pedestal with no trophy, a wrong courier stop...).
+var SERVER_MESSAGE_TEXT = {
+  minigame_no_coin: () => "The vault wants a heavy coin. Find one first.",
+  minigame_no_trophy: () => "You have no trophy to display yet. Win one in a minigame.",
+  minigame_none: () => "You are not playing a minigame.",
+  minigame_start_at_board: () => "Start the biome hunt at the wayfarer's board first.",
+  minigame_no_package: () => "You are not carrying a courier package.",
+  minigame_courier_wrong_stop: () => "This is not the stop your package is addressed to.",
+  minigame_no_crate: () => "You are not carrying a delivery crate.",
+  archer_full: () => "That archer already has a full quiver.",
+  fletcher_carrying_already: () => "You are already carrying a bundle of arrows.",
+  chest_looted: (m) => (m.itemName ? `You found ${m.itemName} in the chest.` : "You open the chest."),
+  dungeon_entered: (m) => `You enter ${m.dungeonName || "the dungeon"}.`,
+  group_dungeon_cooldown: () => "That dungeon was just run. Try again in a little while.",
+  group_dungeon_no_slots: () => "Every instance of that dungeon is busy. Try again soon.",
+  no_fishing_session: () => "You are not fishing right now.",
+  nothing_nearby: () => "That chest is empty.",
+  recipe_unknown: () => "You don't know that recipe.",
+  station_not_found: () => "There is no crafting station here.",
+  station_too_far: () => "Move closer to the crafting station.",
+  ship_crew_no_station: () => "There is no free station for that role on this ship."
+};
 
 function authErrorText(message) {
   if (message === "auth_exists") {
@@ -4779,6 +4805,12 @@ function wireUi() {
       event.preventDefault();
       hidePlayerContextMenu();
       hideNpcContextMenu();
+      // Escape leaves a running minigame (the minigame's own Escape handler never got the key,
+      // because this branch returned first).
+      if (state.joined && !state.menuOpen && globalThis.BalathorMinigames?.isActive?.()) {
+        send({ type: "minigameAction", action: "cancel" });
+        return;
+      }
       if (state.joined && state.decorateMode) {
         state.decorateMode = null;
         if (decoratePlaceHint) decoratePlaceHint.classList.add("hidden");
@@ -6142,16 +6174,25 @@ function tryOpenBuyHouseAtClick(worldX, worldY) {
   return false;
 }
 
+// E only offers a house when you are right at its door or sign: with the 8-tile click reach, a
+// for-sale house next door took E away from the dart board, NPCs and other props around it.
+const BUY_HOUSE_KEY_RADIUS = 2.5;
+
 function tryOpenBuyHouseNearPlayer() {
   const self = state.players.get(state.selfId);
   if (!self) return false;
+  // One home per adventurer: owners are never offered a second one.
+  if (self.homeBuildingKey && state.buildingOwnership.has(self.homeBuildingKey)) return false;
   const px = Number.isFinite(self.renderX) ? self.renderX : self.x;
   const py = Number.isFinite(self.renderY) ? self.renderY : self.y;
   for (const building of state.buildings.values()) {
     if (!building.forSale) continue;
     const key = `${building.x},${building.y}`;
     if (state.buildingOwnership.has(key)) continue;
-    if (!playerCanInteractBuyHouse(px, py, building)) continue;
+    const doorX = southDoorAnchorWorldClient(building);
+    const nearDoor = Math.hypot(px - doorX, py - (building.y + building.h - 1)) <= BUY_HOUSE_KEY_RADIUS;
+    const nearSign = Math.hypot(px - (building.x - 0.5), py - (building.y + building.h - 0.5)) <= BUY_HOUSE_KEY_RADIUS;
+    if (!nearDoor && !nearSign) continue;
     openBuyHousePanel(building);
     return true;
   }

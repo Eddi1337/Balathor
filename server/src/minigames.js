@@ -918,6 +918,10 @@ function onCaravanPassengerTick(client, caravan) {
   deps.spawnEscortAmbush(caravan.x, caravan.y);
 }
 
+const TABLE_GAMES = new Set(["darts", "cards", "memory", "appraisal", "lockpick"]);
+const TABLE_GAME_LEAVE_RADIUS = 10;
+const SITE_BY_ID = new Map(MINIGAME_SITES.map((site) => [site.id, site]));
+
 function tick(now) {
   for (const client of deps.clients.values()) {
     const p = client.player;
@@ -927,6 +931,15 @@ function tick(now) {
     if (session?.endsAt && now > session.endsAt) {
       endSession(client, "timeout", { chat: "Time expired — activity ends." });
       continue;
+    }
+    // Table games end when you walk away: the session used to linger until its timer ran out
+    // (2-3 minutes), and every other activity said "Finish your current activity first".
+    if (session && TABLE_GAMES.has(session.gameId)) {
+      const site = SITE_BY_ID.get(session.siteId);
+      if (site && Math.hypot(p.x - (site.x + (site.footprintW || 1) / 2), p.y - (site.y + (site.footprintH || 1) / 2)) > TABLE_GAME_LEAVE_RADIUS) {
+        endSession(client, "cancelled", { chat: "You walked away — the game is over." });
+        continue;
+      }
     }
 
     if (session?.gameId === "consecration") {

@@ -524,6 +524,9 @@
     tryClick,
     refreshTooltip,
     onKeyDown,
-    handleChatCommand
+    handleChatCommand,
+    isActive() {
+      return Boolean(state.session);
+    }
   };
 })(typeof window !== "undefined" ? window : globalThis);

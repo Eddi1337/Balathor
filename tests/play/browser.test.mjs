@@ -608,3 +608,44 @@ test("dying in the real client says who defeated you, and you can play on in tow
     }
   }, { desktop: true, env: { MOD_ACCOUNTS: "testmod:test-mod-password:testmod,testmod2:test-mod-password-2:testmod2" } });
 });
+
+test("every reply the server can send has text in the client (no silent dead ends)", async () => {
+  const fs = await import("node:fs");
+  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), "utf8");
+  const server = ["index.js", "minigames.js", "groupDungeons.js", "social.js"].map((f) => read(`../../server/src/${f}`)).join("\n");
+  const client = ["main.js", "minigames.js", "mobileUi.js"].map((f) => read(`../../client/src/${f}`)).join("\n");
+  const codes = [...new Set([...server.matchAll(/type: "serverMessage", message: "([a-z_0-9]+)"/g)].map((m) => m[1]))];
+  // Feedback the player already sees on screen (item moves, the bag updates) or protocol noise.
+  const silentOk = new Set(["invalid_json", "join_before_chat", "item_dropped", "item_equipped", "item_picked_up", "item_unequipped", "item_used", "ship_crew_assigned"]);
+  const missing = codes.filter((c) => !silentOk.has(c) && !client.includes(`"${c}"`) && !new RegExp(`\\b${c}:`).test(client));
+  assert.deepEqual(missing, [], "server replies with no client text");
+});
+
+test("minigames: Escape leaves darts, walking away ends it, and other activities are not blocked", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const active = () => page.eval(`BalathorMinigames.isActive()`);
+    const { createRequire } = await import("node:module");
+    const { MINIGAME_SITES } = createRequire(import.meta.url)("../../server/src/minigameSites.js");
+    const spot = (id) => { const s = MINIGAME_SITES.find((x) => x.id === id); return { x: s.x + (s.footprintW || 1) / 2, y: s.y + (s.footprintH || 1) / 2 + 1.6 }; };
+    const darts = spot("mg_darts");
+    const cards = spot("mg_cards");
+    const startDarts = async () => {
+      await page.eval(`send({ type: "modTeleport", x: ${darts.x}, y: ${darts.y} }); true`);
+      await delay(900);
+      await page.holdKey("e", 80, "KeyE");
+      await page.waitFor(`BalathorMinigames.isActive()`, { label: "darts started", timeout: 4000 });
+    };
+    await startDarts();
+    await page.holdKey("Escape", 60, "Escape");
+    await page.waitFor(`!BalathorMinigames.isActive()`, { label: "Escape ends darts", timeout: 3000 });
+    assert.equal(await page.eval(`Boolean(state.menuOpen)`), false, "Escape left the game, did not open the menu");
+    await startDarts();
+    await page.eval(`send({ type: "modTeleport", x: ${cards.x}, y: ${cards.y} }); true`); // off to the card table
+    await page.waitFor(`!BalathorMinigames.isActive()`, { label: "walking away ends darts", timeout: 4000 });
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`BalathorMinigames.state.session?.gameId === "cards"`, { label: "cards can start straight away", timeout: 4000 });
+    assert.equal(await active(), true);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
