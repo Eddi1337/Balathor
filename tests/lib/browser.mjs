@@ -195,7 +195,18 @@ export class Page {
 
   async key(type, key, code = key) {
     const keyCode = key.length === 1 ? key.toUpperCase().charCodeAt(0) : { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Escape: 27, Enter: 13 }[key] || 0;
-    await this.send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
+    // Printable keys and Enter carry text on keyDown, as a real keyboard does (Enter submits forms).
+    const text = type === "keyDown" ? (key === "Enter" ? "\r" : key.length === 1 ? key : undefined) : undefined;
+    await this.send("Input.dispatchKeyEvent", { type, key, code, text, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
+  }
+
+  /** Type text key by key into whatever has focus. */
+  async type(text) {
+    for (const ch of text) {
+      const code = ch === " " ? "Space" : /[a-z]/i.test(ch) ? `Key${ch.toUpperCase()}` : ch;
+      await this.key("keyDown", ch, code);
+      await this.key("keyUp", ch, code);
+    }
   }
 
   async holdKey(key, ms, code) {

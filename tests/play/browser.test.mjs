@@ -395,3 +395,27 @@ test("game windows: B/C/T/L open bags, character, talents, quests and Escape clo
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("chat: Enter opens it even when minimized, typing never triggers game shortcuts, Enter again returns to the game", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: `chat${Date.now() % 100000}`, password: "pw-chat-1", create: true });
+    // Touch devices start with chat minimized (headless Chrome counts as one).
+    await page.eval(`setChatMinimized(true); true`);
+    await page.holdKey("Enter", 60, "Enter");
+    await page.waitFor(`document.activeElement === chatInput`, { label: "Enter focuses chat", timeout: 3000 });
+    const start = await selfPos(page);
+    await page.type("bctlmfh wasd hello");
+    await delay(300);
+    assert.equal(await page.eval(`chatInput.value`), "bctlmfh wasd hello");
+    assert.equal(await page.eval(`state.activeWindow`), null, "typing B/C/T/L opened no window");
+    assert.deepEqual(await selfPos(page), start, "typing WASD did not walk");
+    await page.holdKey("Enter", 60, "Enter");
+    await page.waitFor(`[...document.querySelectorAll("#chatMessages > *")].some((e) => e.textContent.includes("bctlmfh wasd hello"))`, { label: "message sent", timeout: 4000 });
+    await page.holdKey("Enter", 60, "Enter"); // empty Enter hands control back to the game
+    await page.waitFor(`document.activeElement !== chatInput`, { label: "Enter on empty chat leaves it", timeout: 3000 });
+    await page.holdKey("d", 700, "KeyD");
+    await delay(200);
+    assert.ok((await selfPos(page)).x > start.x + 0.5, "walks again after chatting");
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});

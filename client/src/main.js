@@ -4910,6 +4910,9 @@ function wireUi() {
     if (event.key === "Enter" && state.joined && !isTextEntryTarget(event.target)) {
       event.preventDefault();
       clearMovementInput();
+      // On touch devices (touchscreen laptops too) chat starts minimized; a hidden input cannot
+      // take focus, so Enter did nothing and the message went to game shortcuts instead.
+      if (state.chatMinimized) setChatMinimized(false);
       chatInput.focus();
       return;
     }
