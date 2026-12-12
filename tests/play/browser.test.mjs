@@ -112,14 +112,18 @@ async function walkThroughPortal(page, approach, keyName, code, expectTheme) {
 test("new player signs up through the UI, creates a character and walks with the keyboard", { skip }, async () => {
   await withGame(async ({ page }) => {
     await loginThroughUi(page, { username: `ui${Date.now() % 100000}`, password: "ui-password-1", create: true });
-    const start = await selfPos(page);
-    await page.holdKey("d", 700, "KeyD");
-    await delay(200);
-    const afterRight = await selfPos(page);
-    assert.ok(afterRight.x > start.x + 1, `D walks right (${start.x} -> ${afterRight.x})`);
-    await page.holdKey("s", 600, "KeyS");
-    await delay(200);
-    assert.ok((await selfPos(page)).y > afterRight.y + 0.8, "S walks down");
+    // Hold each key until the player has moved (fixed hold times were too short on slow CI).
+    const walkUntil = async (key, code, axis, min) => {
+      const before = await selfPos(page);
+      await page.key("keyDown", key, code);
+      try {
+        await page.waitFor(`state.players.get(state.selfId).${axis} > ${before[axis] + min}`, { label: `${key.toUpperCase()} walks`, timeout: 5000 });
+      } finally {
+        await page.key("keyUp", key, code);
+      }
+    };
+    await walkUntil("d", "KeyD", "x", 1);
+    await walkUntil("s", "KeyS", "y", 0.8);
     assert.ok((await fps(page)) >= MIN_FPS, "renders at a playable frame rate");
     const stats = await canvasStats(page);
     assert.ok(stats.std > 12 && stats.dominantColourShare < 0.6, `town renders detail (${JSON.stringify(stats)})`);
