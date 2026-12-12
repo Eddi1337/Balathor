@@ -8400,12 +8400,19 @@ function resolveShipLaunchPort(player, message = {}) {
   // tiles from the terminal, so terminal buttons (which send the terminal's position) and players
   // standing at the terminal were always "not nearby". Measure to the nearest of the mooring
   // point, the plank and the terminal.
-  const port = findNearestDockPort(aimX, aimY, 14) || findNearestDockPort(aimX, aimY, 32);
+  // (Ocean harbours only: station hangars are packed close together and keep the strict rule,
+  // or pressing E near a station prop would open a ship terminal instead.)
+  let port = findNearestDockPort(aimX, aimY, 14);
+  if (!port) {
+    const far = findNearestDockPort(aimX, aimY, 32);
+    port = far?.harbourId ? far : null;
+  }
   if (!port) {
     return null;
   }
   const reach = (x, y) => {
     let best = Math.hypot(x - port.x, y - port.y);
+    if (!port.harbourId) return best;
     for (const [px, py] of [[port.plankX, port.plankY], [port.terminalX, port.terminalY]]) {
       if (Number.isFinite(px) && Number.isFinite(py)) best = Math.min(best, Math.hypot(x - px, y - py));
     }
