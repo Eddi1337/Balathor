@@ -54,6 +54,13 @@ export async function launchBrowser({ width = 1280, height = 800 } = {}) {
     "--no-sandbox",
     "about:blank"
   ], { stdio: "ignore" });
+  // Never leave a headless Chrome (or its temp profile) behind when the test process exits.
+  const cleanup = () => {
+    try { child.kill("SIGKILL"); } catch {}
+    try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+  };
+  process.once("exit", cleanup);
+  child.once("exit", () => process.removeListener("exit", cleanup));
   let version;
   for (let i = 0; i < 100; i += 1) {
     try {

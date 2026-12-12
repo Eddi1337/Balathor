@@ -98,3 +98,22 @@ test("the server's chunk cache stays capped while players roam", async () => {
     mod.close();
   }, { MAX_CACHED_CHUNKS: "1000" });
 });
+
+test("a test process that exits early never leaves its game server running", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const script = `
+    import { startServer } from ${JSON.stringify(new URL("../lib/gameBot.mjs", import.meta.url).href)};
+    const server = await startServer();
+    console.log("PID", server.child.pid);
+    process.exit(1); // a crashed or force-exited test: no stop() call
+  `;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 30000 });
+  const pid = Number(/PID (\d+)/.exec(run.stdout)?.[1]);
+  assert.ok(pid > 0, `script started a server (${run.stdout} ${run.stderr})`);
+  let alive = true;
+  for (let i = 0; i < 30 && alive; i += 1) {
+    try { process.kill(pid, 0); await delay(100); } catch { alive = false; }
+  }
+  if (alive) process.kill(pid, "SIGKILL");
+  assert.equal(alive, false, "the orphaned server was killed when its test process exited");
+});

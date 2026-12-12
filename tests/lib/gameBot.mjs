@@ -76,12 +76,30 @@ export async function freePort() {
 }
 
 /** Start an isolated game server (fresh account store + world DB). Returns { port, url, stop, logs }. */
+// Every server/client process a test starts. Killed when the test process exits for any reason,
+// so a failing test can never leave a server running (orphans used to keep running, and a
+// spinning one kept burning CPU for hours).
+const liveChildren = new Set();
+function track(child) {
+  liveChildren.add(child);
+  child.once("exit", () => liveChildren.delete(child));
+  return child;
+}
+process.once("exit", () => {
+  for (const child of liveChildren) {
+    try { child.kill("SIGKILL"); } catch {}
+  }
+});
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.once(signal, () => process.exit(130));
+}
+
 export async function startServer(extraEnv = {}) {
   // extraEnv may pin PORT and the data paths (e.g. to restart "the same" server).
   const port = extraEnv.PORT ? Number(extraEnv.PORT) : await freePort();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "balathor-play-"));
   const logs = [];
-  const child = spawn(process.execPath, [path.join(ROOT, "server/src/index.js")], {
+  const child = track(spawn(process.execPath, [path.join(ROOT, "server/src/index.js")], {
     env: {
       ...process.env,
       HOST: "127.0.0.1",
@@ -95,7 +113,7 @@ export async function startServer(extraEnv = {}) {
       ...extraEnv
     },
     stdio: ["ignore", "pipe", "pipe"]
-  });
+  }));
   const capture = (chunk) => {
     for (const line of chunk.toString().split("\n")) if (line.trim()) logs.push(line);
   };
@@ -146,10 +164,10 @@ export async function startServer(extraEnv = {}) {
 /** Start the static client dev-server pointed at a game server URL. */
 export async function startClient(gameServerUrl) {
   const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, "client/dev-server.js")], {
+  const child = track(spawn(process.execPath, [path.join(ROOT, "client/dev-server.js")], {
     env: { ...process.env, CLIENT_HOST: "127.0.0.1", CLIENT_PORT: String(port), GAME_SERVER_URL: gameServerUrl },
     stdio: "ignore"
-  });
+  }));
   const deadline = Date.now() + 10000;
   for (;;) {
     try {
