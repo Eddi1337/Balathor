@@ -4796,6 +4796,11 @@ function wireUi() {
         closeTradeUi();
         return;
       }
+      // Escape closes the open window before it opens the main menu (it used to open the menu
+      // on top and leave the window up underneath).
+      if (state.joined && !state.menuOpen && closeTopWindow()) {
+        return;
+      }
       if (state.joined) {
         toggleMenu();
       }
@@ -8981,6 +8986,21 @@ function closeHouseChestSection() {
   state.houseChestSlots = null;
   state.houseChestBuildingKey = null;
   houseChestSection?.classList.add("hidden");
+}
+
+/** Close whichever window is open (one per press). Returns true if something was closed. */
+function closeTopWindow() {
+  if (state.teleportMenu) { closeTeleportMenu(); return true; }
+  if (state.shipTerminal) { closeShipTerminal(); return true; }
+  if (state.shop) { closeShop(); return true; }
+  if (state.activeWindow === "craft") { closeCraftPanel(); return true; }
+  if (state.activeWindow === "professions") { closeProfessionsPanel(); return true; }
+  if (state.activeWindow === "groupDungeonOffer") { closeGroupDungeonOffer(); return true; }
+  if (["equipment", "bags", "quests", "trader", "talent"].includes(state.activeWindow)) {
+    setActiveGameWindow(null);
+    return true;
+  }
+  return false;
 }
 
 function toggleGameWindow(windowName) {

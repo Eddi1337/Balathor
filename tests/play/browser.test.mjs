@@ -377,3 +377,21 @@ test("pirate seas in the real client: pier terminal buttons board the boat and t
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("game windows: B/C/T/L open bags, character, talents, quests and Escape closes them", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: `win${Date.now() % 100000}`, password: "pw-windows-1", create: true });
+    for (const [key, code, name] of [["b", "KeyB", "bags"], ["c", "KeyC", "equipment"], ["t", "KeyT", "talent"], ["l", "KeyL", "quests"]]) {
+      await page.holdKey(key, 60, code);
+      await page.waitFor(`state.activeWindow === "${name}"`, { label: `${key} opens ${name}`, timeout: 3000 });
+      await page.holdKey("Escape", 60, "Escape");
+      await page.waitFor(`state.activeWindow === null`, { label: `Escape closes ${name}`, timeout: 3000 });
+      assert.equal(await page.eval(`Boolean(state.menuOpen)`), false, `Escape on ${name} closes it instead of opening the menu`);
+    }
+    await page.holdKey("Escape", 60, "Escape");
+    await page.waitFor(`state.menuOpen === true`, { label: "Escape with nothing open opens the menu", timeout: 3000 });
+    await page.holdKey("Escape", 60, "Escape");
+    await page.waitFor(`!state.menuOpen`, { label: "and closes it again", timeout: 3000 });
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});
