@@ -1797,6 +1797,7 @@ function handleServerMessage(message) {
   if (message.type === "chunk") {
     const key = chunkKey(message.cx, message.cy);
     state.chunks.set(key, message);
+    invalidateTileChunkCache();
     chunkCanvasCache.delete(key);
     pruneFarChunks();
     indexChunkPortals(message);
@@ -7356,6 +7357,7 @@ function clearWorldState() {
   state.portalTransition = null;
   state.teleportGuardUntil = 0;
   state.chunks.clear();
+  invalidateTileChunkCache();
   state.portals.clear();
   state.caveEntrances.clear();
   state.buildings.clear();
@@ -9906,6 +9908,7 @@ function pruneFarChunks() {
   for (const [key, chunk] of state.chunks) {
     if (Math.max(Math.abs(chunk.cx - pcx), Math.abs(chunk.cy - pcy)) > CHUNK_KEEP_RADIUS) {
       state.chunks.delete(key);
+      invalidateTileChunkCache();
       chunkCanvasCache.delete(key);
     }
   }
@@ -19956,18 +19959,22 @@ function drawWaterShimmer(minTileX, maxTileX, minTileY, maxTileY) {
   const halfH = canvas.height / 2;
   for (let ty = minTileY; ty < maxTileY; ty += 1) {
     for (let tx = minTileX; tx < maxTileX; tx += 1) {
-      if (getTile(tx, ty) !== TILE.WATER) continue;
+      // Crest test first: it skips ~3/4 of tiles before the tile lookup.
       const phase = Math.sin(t * 0.9 + tx * 0.6 + ty * 0.45);
       if (phase < 0.55) continue; // only crest moments → sparse and gentle
+      if (getTile(tx, ty) !== TILE.WATER) continue;
       const sx = tx * TILE_SIZE - state.camera.x + halfW;
       const sy = ty * TILE_SIZE - state.camera.y + halfH;
-      const alpha = ((phase - 0.55) / 0.45) * 0.18;
+      const level = Math.min(WATER_SHIMMER_STYLES.length - 1, ((phase - 0.55) / 0.45) * WATER_SHIMMER_STYLES.length | 0);
       const yoff = 6 + (((Math.sin(t * 0.8 + tx * 0.5) * 0.5) + 0.5) * 16 | 0);
-      ctx.fillStyle = `rgba(224, 242, 250, ${alpha.toFixed(3)})`;
+      ctx.fillStyle = WATER_SHIMMER_STYLES[level];
       ctx.fillRect(sx + 5, sy + yoff, 14, 2);
     }
   }
 }
+
+// 12 pre-built shimmer colours (alpha up to 0.18): no new string per crest per frame.
+var WATER_SHIMMER_STYLES = Array.from({ length: 12 }, (_, i) => `rgba(224, 242, 250, ${(((i + 0.5) / 12) * 0.18).toFixed(3)})`);
 
 function drawCoveredBuildingGround(sx, sy, tx, ty) {
   const colors = getTileColors(TILE.GRASS);
@@ -22813,16 +22820,37 @@ function drawEllipseShadow(x, y, w, h, alpha) {
   ctx.fill();
 }
 
+// getTile runs thousands of times a frame (props, shadows, lighting). Neighbouring tiles are
+// nearly always in the same chunk, so remember the last chunk instead of building a string key
+// and doing a Map lookup each time. Any change to state.chunks must call invalidateTileChunkCache().
+var tileCacheCx = NaN;
+var tileCacheCy = NaN;
+var tileCacheChunk = null;
+
+function invalidateTileChunkCache() {
+  tileCacheCx = NaN;
+  tileCacheCy = NaN;
+  tileCacheChunk = null;
+}
+
 function getTile(tileX, tileY) {
   const cx = Math.floor(tileX / CHUNK_SIZE);
   const cy = Math.floor(tileY / CHUNK_SIZE);
-  const chunk = state.chunks.get(chunkKey(cx, cy));
+  let chunk;
+  if (cx === tileCacheCx && cy === tileCacheCy) {
+    chunk = tileCacheChunk;
+  } else {
+    chunk = state.chunks.get(chunkKey(cx, cy)) || null;
+    tileCacheCx = cx;
+    tileCacheCy = cy;
+    tileCacheChunk = chunk;
+  }
   if (!chunk) {
     return isNauticalWorld() ? TILE.WATER : TILE.DARK_GRASS;
   }
 
-  const localX = modulo(tileX, CHUNK_SIZE);
-  const localY = modulo(tileY, CHUNK_SIZE);
+  const localX = tileX - cx * CHUNK_SIZE;
+  const localY = tileY - cy * CHUNK_SIZE;
   return chunk.tiles[localY * CHUNK_SIZE + localX];
 }
 
