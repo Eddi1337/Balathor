@@ -560,3 +560,26 @@ test("trading in the real client: right-click a player, Trade, offer an item, Re
     }
   }, { desktop: true });
 });
+
+test("quests in the real client: walk to Guide Rin, click her, Accept, the quest is in the log", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: `quest${Date.now() % 100000}`, password: "pw-quest-1", create: true });
+    const rin = () => page.eval(`(() => { const n = [...state.npcs.values()].find((n) => (n.id || "").includes("guide_rin")); if (!n) return null; const p = state.players.get(state.selfId); const r = canvas.getBoundingClientRect(); const sx = (n.renderX ?? n.x) * TILE_SIZE - state.camera.x + canvas.width / 2; const sy = (n.renderY ?? n.y) * TILE_SIZE - state.camera.y + canvas.height / 2; return { x: Math.round(r.left + sx * r.width / canvas.width), y: Math.round(r.top + sy * r.height / canvas.height), dx: n.x - p.x, dy: n.y - p.y }; })()`);
+    await page.waitFor(`[...state.npcs.values()].some((n) => (n.id || "").includes("guide_rin"))`, { label: "Rin visible", timeout: 5000 });
+    let at = await rin();
+    for (let i = 0; i < 50 && Math.hypot(at.dx, at.dy) > 2.2; i += 1) {
+      const [k, c] = Math.abs(at.dx) > Math.abs(at.dy) ? (at.dx > 0 ? ["d", "KeyD"] : ["a", "KeyA"]) : (at.dy > 0 ? ["s", "KeyS"] : ["w", "KeyW"]);
+      await page.holdKey(k, 200, c);
+      at = await rin();
+    }
+    assert.ok(Math.hypot(at.dx, at.dy) <= 2.2, "walked up to Rin");
+    const mouse = (type) => page.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+    await mouse("mouseMoved"); await mouse("mousePressed"); await mouse("mouseReleased");
+    await page.waitFor(`!questOfferPanel.classList.contains("hidden")`, { label: "quest offer", timeout: 4000 });
+    await page.eval(`(() => { const b = document.getElementById("questOfferAccept"); b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); b.click(); return true; })()`);
+    await page.waitFor(`(state.players.get(state.selfId).quests || []).some((q) => q.id === "q_town_intro_tour")`, { label: "quest in log", timeout: 4000 });
+    await page.holdKey("l", 60, "KeyL");
+    await page.waitFor(`document.getElementById("questPanel").innerText.includes("A Quick Look Around")`, { label: "quest window lists it", timeout: 3000 });
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
