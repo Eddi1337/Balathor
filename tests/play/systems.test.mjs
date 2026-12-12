@@ -588,8 +588,12 @@ test("camp chests can be looted once and restock later for the next adventurer",
     s0 = mod.serverMessages.length;
     mod.send({ type: "lootChest", chestId: chest.id });
     await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "nothing_nearby"), { label: "cannot loot twice" });
-    // Restocks (CHEST_REFILL_MS is shortened for this server).
+    // Restocks (CHEST_REFILL_MS is shortened for this server). Wait out of reach of the
+    // camp's monsters, then walk back.
+    await mod.modTeleport(chest.x, chest.y + 30);
+    mod.sendView(40, 30);
     await mod.waitUntil(() => mod.messages.findLast((m) => m.type === "snapshot")?.chests?.some((c) => c.id === chest.id && !c.opened), { label: "chest restocked", timeout: 12000 });
+    await mod.modTeleport(chest.x, chest.y + 1.2);
     s0 = mod.serverMessages.length;
     mod.send({ type: "lootChest", chestId: chest.id });
     await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "chest_looted"), { label: "looted again after restock" });

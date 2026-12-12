@@ -11331,7 +11331,7 @@ function handleWaypointOpen(client) {
     const dist = Math.hypot(p.x - node.x, p.y - node.y);
     if (dist <= WAYPOINT_TRAVEL_RADIUS && !p.unlockedWaypoints.includes(node.id)) {
       p.unlockedWaypoints.push(node.id);
-      pushChat({ kind: "system", name: "Realm", text: `Waypoint discovered: ${node.name}!` });
+      pushChat({ toClient: client, kind: "system", name: "Realm", text: `Waypoint discovered: ${node.name}!` });
       saveClientCharacter(client);
     }
   }
