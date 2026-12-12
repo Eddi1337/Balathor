@@ -225,7 +225,18 @@ test("inside your own home: D still walks, U opens decorate, placed furniture is
     await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
     // Buy the home from its door, buy a stool from Marta (by message: UI shops are covered elsewhere).
     await travelTo(page, 20, 13);
-    await page.eval(`send({ type: "interact" }); true`);
+    // Marta patrols her yard: step up to wherever she is and press E (retry if she wanders).
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await page.eval(`(() => {
+        const marta = [...(state.npcs?.values?.() || state.npcs || [])].find((n) => n.id === "npc_furnisher_marta");
+        if (marta) send({ type: "modTeleport", x: marta.x, y: marta.y + 1 });
+        return true;
+      })()`);
+      await delay(400);
+      await page.eval(`send({ type: "interact" }); true`);
+      await delay(500);
+      if (await page.eval(`Boolean(state.shop && state.shop.open && (state.shop.stock || []).length)`)) break;
+    }
     await page.waitFor(`state.shop && state.shop.open && (state.shop.stock || state.shop.items || []).length > 0`, { label: "Marta's shop opens" });
     await page.eval(`(() => { const st = state.shop.stock || state.shop.items || []; const it = st.find((s) => (s.fw || 1) === 1 && (s.fh || 1) === 1) || st[0]; if (it) send({ type: "shopBuy", templateId: it.templateId }); return true; })()`);
     await page.waitFor(`(state.players.get(state.selfId).ownedFurniture || []).length > 0`, { label: "owns furniture" });

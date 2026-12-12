@@ -10472,6 +10472,15 @@ function handleInteract(client, message = {}) {
     return;
   }
 
+  // Ship-only minigames (the asteroid lane) are started from the cockpit: E there used to
+  // dock the ship instead, so the lane could never be flown.
+  if (client.player.ship?.boarded) {
+    const flightSite = minigames?.findSiteNear(client.player, message);
+    if (flightSite?.gameId === "asteroid" && minigames.handleInteract(client, flightSite)) {
+      return;
+    }
+  }
+
   if (handleShipInteract(client, message)) {
     return;
   }

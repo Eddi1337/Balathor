@@ -142,3 +142,41 @@ test("the station is a safe zone and its NPCs are present", async () => {
     bot.close();
   });
 });
+
+async function flyTo(bot, x, y, { radius = 2.5, timeout = 30000 } = {}) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const dx = x - bot.self.x;
+    const dy = y - bot.self.y;
+    if (Math.hypot(dx, dy) < radius) break;
+    bot.setKeys({ engage: true, right: dx > 1, left: dx < -1, down: dy > 1, up: dy < -1 });
+    bot.send({ type: "input", keys: bot.keys });
+    bot.sendView(40, 30);
+    await delay(100);
+  }
+  bot.stop();
+  return Math.hypot(x - bot.self.x, y - bot.self.y);
+}
+
+test("the asteroid lane starts from the cockpit and pays out after the three beacons", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).createCharacter();
+    await boardStarterShip(bot);
+    assert.ok((await flyTo(bot, 2000, -40)) < 3, "flew to the lane beacon");
+    let m0 = bot.messages.length;
+    bot.send({ type: "interact" });
+    await bot.waitForMessage((m) => m.type === "minigameState" && m.gameId === "asteroid" || m.type === "serverMessage", { label: "lane starts", from: m0 });
+    assert.equal(bot.self.ship?.boarded, true, "pressing E at the beacon does not dock the ship");
+    assert.ok(bot.messages.slice(m0).some((m) => m.type === "minigameState"), "asteroid lane started");
+    const gold0 = bot.self.gold;
+    m0 = bot.messages.length;
+    for (const [x, y] of [[2008, -28], [2036, -52], [2068, -24]]) {
+      assert.ok((await flyTo(bot, x, y, { radius: 2.5 })) < 3.5, `reached beacon ${x},${y}`);
+      await delay(300);
+    }
+    await bot.waitForMessage((m) => m.type === "minigameEnd" && m.reason === "complete", { label: "lane complete", from: m0 });
+    await bot.waitUntil(() => bot.self.gold > gold0, { label: "paid" });
+    assert.deepEqual(server.errors(), []);
+    bot.close();
+  });
+});

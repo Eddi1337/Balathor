@@ -448,3 +448,76 @@ test("personal messages stay personal: others do not see your waypoint, dungeon 
     for (const b of [watcher, mod, late]) b.close();
   });
 });
+
+// ── Minigames ─────────────────────────────────────────────────────────────────
+const { MINIGAME_SITES } = require("../../server/src/minigameSites.js");
+const SHIP_ONLY_GAMES = new Set(["asteroid"]);
+
+function standingSpotNear(site) {
+  const offsets = [[0, 0], [0, 1.5], [0, -1.5], [1.5, 0], [-1.5, 0], [0, 2.5], [2.5, 0], [-2.5, 0], [0, -2.5]];
+  for (const [dx, dy] of offsets) {
+    const x = site.x + dx;
+    const y = site.y + dy;
+    if (site.gameId === "swim" ? world.isSwimmingAt(x, y) : !world.isBlockedCircle(x, y)) return { x, y };
+  }
+  return null;
+}
+
+test("every minigame site sits in its world and can be reached", () => {
+  const problems = [];
+  const { SCI_FI_DOCK_PORTS } = require("../../server/src/sciFiStationLayout.js");
+  const dockSpots = SCI_FI_DOCK_PORTS.flatMap((p) => [[p.x, p.y, p.id], [p.terminalX, p.terminalY, `${p.id} terminal`]]);
+  for (const site of MINIGAME_SITES) {
+    // Pressing E within 4.25 tiles of a dock boards your ship instead of using the site.
+    for (const [x, y, id] of dockSpots) {
+      if (!SHIP_ONLY_GAMES.has(site.gameId) && Math.hypot(site.x - x, site.y - y) < 6) problems.push(`${site.id}: too close to ${id} (E would board the ship)`);
+    }
+    const actual = world.worldIdAt(site.x, site.y);
+    if (actual !== site.world) problems.push(`${site.id}: listed in ${site.world} but (${site.x},${site.y}) is in ${actual}`);
+    if (!SHIP_ONLY_GAMES.has(site.gameId) && !standingSpotNear(site)) {
+      problems.push(`${site.id}: no ${site.gameId === "swim" ? "water" : "open ground"} next to (${site.x},${site.y})`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+async function interactAtSite(bot, site) {
+  const spot = standingSpotNear(site);
+  await bot.modTeleport(spot.x, spot.y);
+  await delay(150);
+  const m0 = bot.messages.length;
+  bot.send({ type: "interact" });
+  await delay(400);
+  return bot.messages.slice(m0);
+}
+
+test("minigames play through: moat swim trial, Ringforge tech hatches, Rust mining rig", async () => {
+  await withServer(async (server) => {
+    const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const chats = (from) => mod.messages.slice(from).filter((m) => m.type === "chat").map((m) => m.text);
+
+    let m0 = mod.messages.length;
+    for (const site of MINIGAME_SITES.filter((s) => s.gameId === "swim").sort((a, b) => a.swimIndex - b.swimIndex)) {
+      await interactAtSite(mod, site);
+    }
+    await mod.waitUntil(() => chats(m0).some((t) => /Swim trial complete/.test(t)), { label: `swim trial complete (${chats(m0)})` });
+
+    m0 = mod.messages.length;
+    for (const site of MINIGAME_SITES.filter((s) => s.gameId === "tech_dungeon").sort((a, b) => a.dungeonIndex - b.dungeonIndex)) {
+      await interactAtSite(mod, site);
+    }
+    await mod.waitUntil(() => chats(m0).some((t) => /All hatches stabilized/.test(t)), { label: `tech hatches done (${chats(m0)})` });
+
+    const rig = MINIGAME_SITES.find((s) => s.id === "mg_mining_rust");
+    const replies = await interactAtSite(mod, rig);
+    assert.ok(replies.some((m) => m.type === "minigameState"), `mining rig starts (${replies.map((m) => m.type + ":" + (m.message || "")).join(",")})`);
+    m0 = mod.messages.length;
+    for (let i = 0; i < 14 && !mod.messages.slice(m0).some((m) => m.type === "minigameEnd"); i += 1) {
+      mod.send({ type: "minigameAction", action: "pulse" });
+      await delay(120);
+    }
+    await mod.waitForMessage((m) => m.type === "minigameEnd" && m.reason === "complete", { label: "mining complete", from: m0 });
+    assert.deepEqual(server.errors(), []);
+    mod.close();
+  });
+});

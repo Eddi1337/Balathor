@@ -23,10 +23,11 @@ const MINIGAME_SITES = Object.freeze([
   { id: "mg_relay_1", gameId: "relay", world: "fantasy", x: 24, y: -8, footprintW: 1, footprintH: 1, prop: "relay_ring", label: "Town perimeter relay — Checkpoint 2/4: east avenue ring", relayIndex: 1 },
   { id: "mg_relay_2", gameId: "relay", world: "fantasy", x: 24, y: 32, footprintW: 1, footprintH: 1, prop: "relay_ring", label: "Town perimeter relay — Checkpoint 3/4: southeast lawn", relayIndex: 2 },
   { id: "mg_relay_3", gameId: "relay", world: "fantasy", x: -24, y: 32, footprintW: 1, footprintH: 1, prop: "relay_ring", label: "Town perimeter relay — Checkpoint 4/4: south gate (finish)", relayIndex: 3 },
-  { id: "mg_swim_0", gameId: "swim", world: "fantasy", x: 108, y: 12, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "River swim trial — Buoy 1/4: east shallows (solo — swim to each buoy in order)", swimIndex: 0 },
-  { id: "mg_swim_1", gameId: "swim", world: "fantasy", x: 118, y: 18, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "River swim trial — Buoy 2/4: mid channel", swimIndex: 1 },
-  { id: "mg_swim_2", gameId: "swim", world: "fantasy", x: 124, y: 28, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "River swim trial — Buoy 3/4: south bend", swimIndex: 2 },
-  { id: "mg_swim_3", gameId: "swim", world: "fantasy", x: 112, y: 34, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "River swim trial — Buoy 4/4: finish cove", swimIndex: 3 },
+  // Swim trial lives in the pond by the south-west moat corner (the old river at x≈110 dried up).
+  { id: "mg_swim_0", gameId: "swim", world: "fantasy", x: -38, y: 130, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "Moat swim trial — Buoy 1/4: north shallows (solo — swim to each buoy in order)", swimIndex: 0 },
+  { id: "mg_swim_1", gameId: "swim", world: "fantasy", x: -32, y: 132, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "Moat swim trial — Buoy 2/4: east channel", swimIndex: 1 },
+  { id: "mg_swim_2", gameId: "swim", world: "fantasy", x: -33, y: 138, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "Moat swim trial — Buoy 3/4: south bend", swimIndex: 2 },
+  { id: "mg_swim_3", gameId: "swim", world: "fantasy", x: -39, y: 139, footprintW: 1, footprintH: 1, prop: "swim_buoy", label: "Moat swim trial — Buoy 4/4: finish cove", swimIndex: 3 },
   { id: "mg_delivery", gameId: "delivery", world: "fantasy", x: -66, y: -20, footprintW: 2, footprintH: 2, prop: "courier_crate", label: "Fletcher crate — arrow delivery" },
   { id: "mg_delivery_drop", gameId: "delivery", world: "fantasy", x: 588, y: 480, footprintW: 1, footprintH: 1, prop: "relay_ring", label: "Oasis courier drop — hand off the fletcher crate here", deliveryDrop: true },
 
@@ -45,10 +46,10 @@ const MINIGAME_SITES = Object.freeze([
   { id: "mg_courier_sci", gameId: "courier", world: "scifi", x: 1918, y: 2, footprintW: 2, footprintH: 2, prop: "courier_crate", label: "Orbital courier drop" },
   { id: "mg_dungeon_a", gameId: "tech_dungeon", world: "scifi", x: 1934, y: 14, footprintW: 1, footprintH: 1, prop: "dungeon_terminal", label: "Malfunction hatch — terminal I", dungeonIndex: 0 },
   { id: "mg_dungeon_b", gameId: "tech_dungeon", world: "scifi", x: 1906, y: -14, footprintW: 1, footprintH: 1, prop: "dungeon_terminal", label: "Malfunction hatch — terminal II", dungeonIndex: 1 },
-  { id: "mg_dungeon_c", gameId: "tech_dungeon", world: "scifi", x: 1962, y: 18, footprintW: 1, footprintH: 1, prop: "dungeon_terminal", label: "Malfunction hatch — terminal III", dungeonIndex: 2 },
+  { id: "mg_dungeon_c", gameId: "tech_dungeon", world: "scifi", x: 1935, y: -22, footprintW: 1, footprintH: 1, prop: "dungeon_terminal", label: "Malfunction hatch — terminal III", dungeonIndex: 2 },
 
   // Planet Rust — mining beam pad
-  { id: "mg_mining_rust", gameId: "mining", world: "planet:planet_rust", x: 5304, y: 2, footprintW: 2, footprintH: 2, prop: "mining_rig", label: "Mining rig — extract ore" }
+  { id: "mg_mining_rust", gameId: "mining", world: "planet:planet_rust", x: 9604, y: -2600, footprintW: 2, footprintH: 2, prop: "mining_rig", label: "Mining rig — extract ore" }
 ]);
 
 const CHUNK_SIZE = 16;
