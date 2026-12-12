@@ -2110,6 +2110,8 @@ function handleServerMessage(message) {
       appendChat({ kind: "system", name: "Realm", text: "House chest is full" });
     } else if (message.message === "not_enough_gold") {
       appendChat({ kind: "system", name: "Realm", text: "Not enough gold" });
+    } else if (message.message === "building_already_have_home") {
+      appendChat({ kind: "system", name: "Realm", text: "You already own a home — one per adventurer" });
     } else if (message.message === "building_already_owned") {
       appendChat({ kind: "system", name: "Realm", text: "Someone already owns that home" });
     } else if (message.message === "building_too_far") {

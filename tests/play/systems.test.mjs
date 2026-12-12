@@ -350,6 +350,14 @@ test("buy a home, furnish it, use the chest, and find it all again after reloggi
     s0 = mod.serverMessages.length;
     mod.send({ type: "buyBuilding", buildingX: home.x, buildingY: home.y });
     await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "building_already_owned"), { label: "told it is owned" });
+    // A second home would orphan the first one's chest and furniture: one per account.
+    const other = world.BUILDINGS.find((b) => b.forSale && `${b.x},${b.y}` !== key);
+    await mod.modTeleport(other.x + other.w / 2, other.y + other.h + 1.5);
+    s0 = mod.serverMessages.length;
+    mod.send({ type: "buyBuilding", buildingX: other.x, buildingY: other.y });
+    await mod.waitUntil(() => mod.serverMessages.slice(s0).some((m) => m.message === "building_already_have_home"), { label: "one home per account" });
+    assert.equal(mod.self.homeBuildingKey, key, "still lives in the first home");
+    await mod.modTeleport(doorX, home.y + home.h + 1.5);
 
     // Walk in through the door: the server pushes the house's furniture with its area.
     let m0 = mod.messages.length;

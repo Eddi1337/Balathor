@@ -7611,6 +7611,13 @@ function handleMessage(client, raw) {
       send(client, { type: "serverMessage", message: "building_already_owned" });
       return;
     }
+    // One home per account: buying another used to orphan the first (still owned, so nobody
+    // else could buy it, but its chest, furniture and companion became unreachable).
+    const currentHome = client.player.homeBuildingKey;
+    if (currentHome && ownedBuildings.get(currentHome)?.ownerAccountKey === client.account.key) {
+      send(client, { type: "serverMessage", message: "building_already_have_home" });
+      return;
+    }
     const price = getBuildingPrice(building);
     if (!playerNearBuildingForPurchase(client.player, building)) {
       send(client, { type: "serverMessage", message: "building_too_far" });
