@@ -452,7 +452,9 @@ test("personal messages stay personal: others do not see your waypoint, dungeon 
     await enterGroupDungeon(mod, groupDungeonsModule.GROUP_DUNGEON_ENTRANCES[0]);
     await delay(500);
     const leaked = watcher.messages.slice(w0).filter((m) => m.type === "chat" && m.kind === "system").map((m) => m.text);
-    assert.deepEqual(leaked.filter((t) => /Waypoint discovered|descends into/.test(t)), [], `watcher saw: ${JSON.stringify(leaked)}`);
+    // (The watcher may discover the hub obelisk it spawned next to itself: only the mod's
+    // discoveries count.)
+    assert.deepEqual(leaked.filter((t) => /Waypoint discovered: Bracken|descends into/.test(t)), [], `watcher saw: ${JSON.stringify(leaked)}`);
     // A newcomer's chat history does not carry them either.
     const late = await new GameBot(server.url).createCharacter();
     const history = late.messages.filter((m) => m.type === "chat" || Array.isArray(m.chat)).flatMap((m) => m.chat || [m]).map((m) => m.text);
