@@ -419,3 +419,34 @@ test("chat: Enter opens it even when minimized, typing never triggers game short
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("monkey: 25 s of random keys, clicks, buttons and teleports across worlds causes no errors", { skip }, async () => {
+  let r = 7;
+  const rnd = () => ((r = (r * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const spots = [[0, 6], [60, 60], [1925, 8], [1878, 18], [9600, -2595], [-43820, -120], [-43820, -100], [-38, 132], [1935, -22], [6.5, -54], [-8, 52]];
+  const keys = [["w", "KeyW"], ["a", "KeyA"], ["s", "KeyS"], ["d", "KeyD"], ["e", "KeyE"], ["f", "KeyF"], ["b", "KeyB"], ["c", "KeyC"], ["t", "KeyT"], ["l", "KeyL"], ["m", "KeyM"], ["h", "KeyH"], ["1", "Digit1"], ["2", "Digit2"], ["Escape", "Escape"], [" ", "Space"], ["Tab", "Tab"], ["u", "KeyU"], ["g", "KeyG"]];
+  await withGame(async ({ page, server }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const t0 = Date.now();
+    while (Date.now() - t0 < 25000) {
+      const roll = rnd();
+      if (roll < 0.06) {
+        const [x, y] = spots[Math.floor(rnd() * spots.length)];
+        await page.eval(`send({ type: "modTeleport", x: ${x}, y: ${y} }); true`);
+        await delay(500);
+      } else if (roll < 0.7) {
+        const [k, c] = keys[Math.floor(rnd() * keys.length)];
+        await page.holdKey(k, 40 + Math.floor(rnd() * 300), c);
+      } else if (roll < 0.9) {
+        const x = Math.floor(rnd() * 1280), y = Math.floor(rnd() * 800);
+        for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      } else {
+        // Any visible button except the deliberate ways out of the game.
+        await page.eval(`(() => { const bs = [...document.querySelectorAll("button")].filter((b) => b.offsetParent && !/logout|reconnect|server|switch/i.test(b.id + b.textContent)); const b = bs[Math.floor(${rnd()} * bs.length)]; if (b) { b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); b.click(); } })(); true`);
+      }
+      assert.equal(await page.eval(`state.joined`), true, "still in the game");
+    }
+    assert.deepEqual([...new Set(page.errors())], [], "no console errors");
+    if (server?.errors) assert.deepEqual([...new Set(server.errors())], [], "no server errors");
+  });
+});
