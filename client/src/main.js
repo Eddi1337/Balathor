@@ -2647,6 +2647,9 @@ function authErrorText(message) {
   if (message === "auth_failed") {
     return "Username or password is wrong";
   }
+  if (message === "auth_busy") {
+    return "Too many sign-in attempts right now — wait a moment and try again";
+  }
   return "Use a valid username and password (password may be empty; very long values are rejected)";
 }
 

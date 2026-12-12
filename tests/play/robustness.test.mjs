@@ -225,3 +225,28 @@ test("fuzzing every message type from every world keeps player state valid", asy
     assert.deepEqual(server.logs.filter((l) => /\[handler\]|tick failed|uncaught/i.test(l)), []);
   });
 });
+
+test("a flood of login attempts cannot freeze the game for players", async () => {
+  await withServer(async (server) => {
+    const player = await new GameBot(server.url).createCharacter({ username: "victim1", password: "victim-pass-1" });
+    const attacker = await new GameBot(server.url).connect();
+    let stop = false;
+    const flood = (async () => {
+      for (let i = 0; !stop && !attacker.closed; i += 1) {
+        attacker.send({ type: "auth", action: "login", username: "victim1", password: `guess-${i}` });
+        if (i % 20 === 0) await delay(5);
+      }
+    })();
+    const rate = await player.snapshotsFor(2000);
+    const moved = await player.walk({ right: true }, 600);
+    stop = true;
+    await flood;
+    assert.ok(rate >= 10, `the player keeps getting world updates during the flood (${rate}/s)`);
+    assert.ok(moved > 0.8, `the player can still move during the flood (${moved.toFixed(2)})`);
+    // The real password still works afterwards.
+    const again = await new GameBot(server.url).login("victim1", "victim-pass-1");
+    assert.ok(again.self, "the account owner can still log in");
+    again.close();
+    player.close();
+  });
+});

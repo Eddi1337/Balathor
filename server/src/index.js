@@ -7725,10 +7725,31 @@ function handleMessage(client, raw) {
   }
 }
 
+// Password hashing (PBKDF2, ~20-50 ms) runs on the game thread, so a flood of login attempts
+// used to freeze the world for everyone. Throttle per connection and server-wide before hashing.
+const AUTH_MIN_INTERVAL_MS = 500;
+const AUTH_MAX_FAILURES_PER_CONNECTION = 8;
+const AUTH_HASHES_PER_SECOND = 15;
+let authBudget = AUTH_HASHES_PER_SECOND;
+let authBudgetAt = Date.now();
+function takeAuthBudget(now) {
+  authBudget = Math.min(AUTH_HASHES_PER_SECOND, authBudget + ((now - authBudgetAt) / 1000) * AUTH_HASHES_PER_SECOND);
+  authBudgetAt = now;
+  if (authBudget < 1) return false;
+  authBudget -= 1;
+  return true;
+}
+
 function handleAuth(client, message) {
   if (client.player) {
     return;
   }
+  const authNow = Date.now();
+  if (authNow - (client._lastAuthAt || 0) < AUTH_MIN_INTERVAL_MS || !takeAuthBudget(authNow)) {
+    send(client, { type: "auth", ok: false, message: "auth_busy" });
+    return;
+  }
+  client._lastAuthAt = authNow;
 
   const username = sanitizeUsername(message.username);
   const password = sanitizePassword(message.password);
@@ -7750,6 +7771,10 @@ function handleAuth(client, message) {
     saveAccountStore();
   } else if (!account || !verifyPassword(password, account)) {
     send(client, { type: "auth", ok: false, message: "auth_failed" });
+    client._authFailures = (client._authFailures || 0) + 1;
+    if (client._authFailures >= AUTH_MAX_FAILURES_PER_CONNECTION) {
+      disconnect(client, "auth_failures");
+    }
     return;
   }
 

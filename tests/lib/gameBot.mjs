@@ -309,14 +309,23 @@ export class GameBot {
     return found;
   }
 
+  /** Send an auth request, retrying while the server's login throttle says "busy". */
+  async #authenticate(request) {
+    for (let attempt = 0; ; attempt += 1) {
+      const from = this.messages.length;
+      this.send(request);
+      const auth = await this.waitForMessage((m) => m.type === "auth", { label: "auth reply", from, timeout: 10000 });
+      if (auth.message !== "auth_busy" || attempt >= 40) return auth;
+      await delay(250 + Math.random() * 250);
+    }
+  }
+
   /** Create an account and character and wait until we are in the world with a self snapshot. */
   async createCharacter({ classId = "ranger", username, password } = {}) {
     if (username) this.username = username;
     if (password) this.password = password;
     await this.connect();
-    this.send({ type: "auth", action: "create", username: this.username, password: this.password });
-    await this.waitForMessage((m) => m.type === "auth", { label: "auth reply" });
-    const auth = this.messages.find((m) => m.type === "auth");
+    const auth = await this.#authenticate({ type: "auth", action: "create", username: this.username, password: this.password });
     if (!auth.ok) throw new Error(`auth failed for ${this.username}: ${JSON.stringify(auth)}`);
     if (auth.hasCharacter === false) {
       this.send({
@@ -339,9 +348,7 @@ export class GameBot {
     this.username = username;
     this.password = password;
     await this.connect();
-    this.send({ type: "auth", action: "login", username, password });
-    await this.waitForMessage((m) => m.type === "auth", { label: "auth reply" });
-    const auth = this.messages.findLast((m) => m.type === "auth");
+    const auth = await this.#authenticate({ type: "auth", action: "login", username, password });
     if (!auth.ok) throw new Error(`login failed for ${username}: ${JSON.stringify(auth)}`);
     // Existing characters are joined automatically on auth (welcome follows immediately).
     if (auth.hasCharacter) {
