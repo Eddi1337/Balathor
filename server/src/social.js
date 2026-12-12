@@ -310,6 +310,10 @@ function createSocialSystem(api) {
       bKey,
       aSlots: Array(TRADE_SLOTS).fill(null),
       bSlots: Array(TRADE_SLOTS).fill(null),
+      // Item id offered in each slot: the inventory index alone could be swapped for
+      // something else after both players locked (bait and switch).
+      aSlotIds: Array(TRADE_SLOTS).fill(null),
+      bSlotIds: Array(TRADE_SLOTS).fill(null),
       aGold: 0,
       bGold: 0,
       aReady: false,
@@ -331,15 +335,19 @@ function createSocialSystem(api) {
     if (!tr) return;
     const isA = client.account.key === tr.aKey;
     const slots = isA ? tr.aSlots : tr.bSlots;
+    const ids = isA ? tr.aSlotIds : tr.bSlotIds;
     if (tr.aReady || tr.bReady) return;
     if (invSlot === null) {
       slots[slot] = null;
+      ids[slot] = null;
     } else {
       const it = client.player.inventory[invSlot];
       if (!it) {
         slots[slot] = null;
+        ids[slot] = null;
       } else {
         slots[slot] = invSlot;
+        ids[slot] = it.id ?? null;
       }
     }
     pushTradeState(tr);
@@ -392,7 +400,7 @@ function createSocialSystem(api) {
       return;
     }
 
-    const collect = (pl, slots) => {
+    const collect = (pl, slots, ids) => {
       const out = [];
       const seenIx = new Set();
       for (let i = 0; i < slots.length; i += 1) {
@@ -402,15 +410,17 @@ function createSocialSystem(api) {
         seenIx.add(ix);
         const item = pl.inventory[ix];
         if (!item) return { error: "trade_item_moved" };
+        if ((item.id ?? null) !== (ids?.[i] ?? null)) return { error: "trade_item_moved" };
         out.push({ ix, item, id: item.id });
       }
       return { items: out };
     };
 
-    const aPick = collect(aClient.player, tr.aSlots);
-    const bPick = collect(bClient.player, tr.bSlots);
+    const aPick = collect(aClient.player, tr.aSlots, tr.aSlotIds);
+    const bPick = collect(bClient.player, tr.bSlots, tr.bSlotIds);
     if (aPick.error || bPick.error) {
       send(aClient, { type: "serverMessage", message: aPick.error || bPick.error });
+      send(bClient, { type: "serverMessage", message: aPick.error || bPick.error });
       tr.aReady = false;
       tr.bReady = false;
       pushTradeState(tr);

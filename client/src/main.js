@@ -2278,6 +2278,10 @@ function handleServerMessage(message) {
       appendChat({ kind: "system", name: "Realm", text: "Trade completed." });
     } else if (message.message === "trade_failed") {
       appendChat({ kind: "system", name: "Realm", text: "Trade failed — items changed or no space." });
+    } else if (message.message === "trade_item_moved" || message.message === "trade_dup_slot") {
+      appendChat({ kind: "system", name: "Realm", text: "An offered item changed — the trade was unlocked. Check the offer and lock again." });
+    } else if (message.message === "trade_gold_mismatch") {
+      appendChat({ kind: "system", name: "Realm", text: "Not enough gold for that offer — the trade was unlocked." });
     } else if (message.message === "trade_incoming") {
       appendChat({
         kind: "system",

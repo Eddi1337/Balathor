@@ -661,3 +661,74 @@ test("fletching: walk to the fletcher, tap on the beat, earn gold and carry the 
     bot.close();
   });
 });
+
+// ── Player trading ────────────────────────────────────────────────────────────
+async function buyFromPeddler(mod, pick) {
+  await mod.modTeleport(-18, 19.2);
+  let hawk;
+  await mod.waitUntil(() => (hawk = mod.messages.findLast((m) => m.type === "snapshot")?.npcs?.find((n) => n.isTrader)), { label: "peddler" });
+  await mod.modTeleport(hawk.x, hawk.y + 1.2);
+  const m0 = mod.messages.length;
+  mod.send({ type: "traderOpen", npcId: hawk.id });
+  const stock = await mod.waitForMessage((m) => m.type === "traderInventory", { label: "stock", from: m0 });
+  const entries = stock.items.filter((it) => !it.sold && pick(it.item));
+  for (const entry of entries.slice(0, 1)) {
+    mod.send({ type: "buyItem", npcId: hawk.id, index: entry.index });
+    await mod.waitUntil(() => mod.self.inventory.some((it) => it?.name === entry.item.name), { label: `bought ${entry.item.name}` });
+  }
+  return entries[0]?.item;
+}
+
+test("trading: an item for gold goes through, and a bait-and-switch after locking is refused", async () => {
+  await withServer(async (server) => {
+    const seller = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const buyer = await new GameBot(server.url).createCharacter();
+    const armor = await buyFromPeddler(seller, (it) => it.type === "armor");
+    assert.ok(armor, "peddler sold an armour piece");
+    await seller.modTeleport(buyer.self.x + 1.5, buyer.self.y);
+    await delay(300);
+
+    // Bait and switch: offer the new armour, both lock, then equip it so the old armour
+    // drops into the offered slot.
+    const tradeMsgs = (bot, from) => bot.messages.slice(from).filter((m) => /^trade/.test(m.type));
+    let m0 = seller.messages.length;
+    seller.send({ type: "tradeInvite", targetPlayerId: buyer.selfId });
+    await seller.waitUntil(() => tradeMsgs(seller, m0).length > 0, { label: "trade opens" });
+    const slot = seller.self.inventory.findIndex((it) => it?.name === armor.name);
+    seller.send({ type: "tradeSetSlot", partnerId: buyer.selfId, slot: 0, invSlot: slot });
+    await delay(200);
+    seller.send({ type: "tradeLock", partnerId: buyer.selfId, locked: true });
+    buyer.send({ type: "tradeLock", partnerId: seller.selfId, locked: true });
+    await delay(300);
+    const oldBody = seller.self.equipment.body?.name;
+    seller.send({ type: "equipItem", slot });
+    await seller.waitUntil(() => seller.self.equipment.body?.name === armor.name, { label: "seller swapped the armour" });
+    assert.equal(seller.self.inventory[slot]?.name, oldBody, "old armour now sits in the offered slot");
+    let s0 = buyer.serverMessages.length;
+    buyer.send({ type: "tradeConfirm", partnerId: seller.selfId });
+    await buyer.waitUntil(() => buyer.serverMessages.slice(s0).some((m) => m.message === "trade_item_moved"), { label: "switch detected" });
+    assert.ok(!buyer.self.inventory.some((it) => it?.name === oldBody), "buyer did not receive the switched item");
+    seller.send({ type: "tradeCancel", partnerId: buyer.selfId });
+    await delay(300);
+
+    // A fair trade: the old armour for 40 gold.
+    m0 = seller.messages.length;
+    seller.send({ type: "tradeInvite", targetPlayerId: buyer.selfId });
+    await seller.waitUntil(() => tradeMsgs(seller, m0).length > 0, { label: "second trade opens" });
+    seller.send({ type: "tradeSetSlot", partnerId: buyer.selfId, slot: 0, invSlot: slot });
+    buyer.send({ type: "tradeSetGold", partnerId: seller.selfId, gold: 40 });
+    await delay(300);
+    const buyerGold = buyer.self.gold;
+    seller.send({ type: "tradeLock", partnerId: buyer.selfId, locked: true });
+    buyer.send({ type: "tradeLock", partnerId: seller.selfId, locked: true });
+    await delay(300);
+    s0 = buyer.serverMessages.length;
+    buyer.send({ type: "tradeConfirm", partnerId: seller.selfId });
+    await buyer.waitUntil(() => buyer.serverMessages.slice(s0).some((m) => m.message === "trade_done"), { label: "trade done" });
+    await buyer.waitUntil(() => buyer.self.inventory.some((it) => it?.name === oldBody) && buyer.self.gold === buyerGold - 40, { label: "buyer got the armour and paid" });
+    assert.ok(!seller.self.inventory.some((it) => it?.name === oldBody), "seller no longer has it (no duplication)");
+    assert.deepEqual(server.errors(), []);
+    seller.close();
+    buyer.close();
+  });
+});
