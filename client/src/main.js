@@ -2711,6 +2711,13 @@ function applySnapshot(players) {
 
   for (const snapshot of players) {
     seen.add(snapshot.id);
+    // The dungeon HUD used to stay up after leaving any way but the exit portal or a clear
+    // (recall home, death, the run timing out, relogging outside).
+    if (snapshot.id === state.selfId && snapshot.inGroupDungeon === false && state.activeGroupDungeon) {
+      state.activeGroupDungeon = null;
+      state.groupDungeonAoe = null;
+      updateGroupDungeonHud();
+    }
     let player = state.players.get(snapshot.id);
 
     if (!player) {

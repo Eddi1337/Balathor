@@ -432,6 +432,27 @@ async function enterGroupDungeon(bot, entrance) {
   await bot.waitUntil(() => groupDungeonsModule.pointInsideGroupDungeon(bot.self.x, bot.self.y), { label: "inside the instance" });
 }
 
+test("group dungeons sit in darkness: nothing but void past their walls, no overworld meadow", () => {
+  const names = Object.fromEntries(Object.entries(world.TILE).map(([k, v]) => [v, k]));
+  const bad = [];
+  // Instances are laid out 200 tiles apart along y = 22000, three per dungeon.
+  const instances = groupDungeonsModule.GROUP_DUNGEON_ENTRANCES.length * 3;
+  for (let i = 0; i < instances; i += 1) {
+    const cx = 22000 + i * 200;
+    assert.ok(groupDungeonsModule.pointInsideGroupDungeon(cx, 22000), `instance ${i} is at x=${cx}`);
+    for (const [dx, dy] of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
+      let x = cx, y = 22000;
+      while (groupDungeonsModule.pointInsideGroupDungeon(x, y)) { x += dx; y += dy; }
+      for (const extra of [6, 20, 50]) {
+        const tile = names[world.generateTile(x + dx * extra, y + dy * extra)];
+        if (tile !== "VOID") bad.push(`${x + dx * extra},${y + dy * extra} is ${tile}`);
+      }
+    }
+  }
+  assert.deepEqual(bad, [], "only void around the dungeon planes");
+  assert.equal(names[world.generateTile(0, 3)], "STONE_ROAD", "the overworld is untouched");
+});
+
 test("group dungeon: enter solo, find monsters, and a relog brings you back to the entrance", async () => {
   await withServer(async (server) => {
     const entrance = groupDungeonsModule.GROUP_DUNGEON_ENTRANCES[0];

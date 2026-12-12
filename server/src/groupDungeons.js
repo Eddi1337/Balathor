@@ -727,17 +727,19 @@ function broadcastAoeRing(instance, boss, now) {
  * Returns null if the position is not inside any group dungeon.
  * Callers should map: "floor" -> TILE.FLOOR, "wall" -> TILE.WALL/TILE.STONE, else -> TILE.VOID
  */
+// Each instance owns a SPACING-wide cell. Everything in the cell outside the dungeon's walls is
+// void: it used to fall through to overworld terrain, so every dungeon looked like a box sitting
+// in a meadow (grass, sand and sea right past the walls).
+const GROUP_DUNGEON_VOID_PAD_Y = 64;
+
 function getGroupDungeonTileAt(x, y) {
-  for (const def of GROUP_DUNGEON_DEFS) {
-    for (let slot = 0; slot < GROUP_DUNGEON_SLOTS; slot += 1) {
-      const origin = instanceOrigin(GROUP_DUNGEON_DEFS.indexOf(def), slot);
-      const lx = x - origin.x;
-      const ly = y - origin.y;
-      if (Math.abs(lx) > def.halfW + 1 || Math.abs(ly) > def.halfH + 1) continue;
-      return groupDungeonLayoutKind(def, lx, ly);
-    }
-  }
-  return null;
+  const idx = Math.round((x - GROUP_DUNGEON_ORIGIN_X) / GROUP_DUNGEON_SPACING);
+  if (idx < 0 || idx >= GROUP_DUNGEON_DEFS.length * GROUP_DUNGEON_SLOTS) return null;
+  const def = GROUP_DUNGEON_DEFS[Math.floor(idx / GROUP_DUNGEON_SLOTS)];
+  const lx = x - (GROUP_DUNGEON_ORIGIN_X + idx * GROUP_DUNGEON_SPACING);
+  const ly = y - GROUP_DUNGEON_ORIGIN_Y;
+  if (Math.abs(ly) > def.halfH + GROUP_DUNGEON_VOID_PAD_Y) return null;
+  return groupDungeonLayoutKind(def, lx, ly) || "void";
 }
 
 /**

@@ -12367,6 +12367,10 @@ function emitSnapshot() {
     ) {
       snap.homeBuildingKey = p.homeBuildingKey;
     }
+    if (viewerId && p.id === viewerId) {
+      // Lets the client drop its dungeon HUD however the player left (recall, death, timeout...).
+      snap.inGroupDungeon = Boolean(p._activeGroupDungeonInstId);
+    }
     if (viewerId && p.id === viewerId && p.houseCompanion) {
       snap.houseCompanion = p.houseCompanion;
     }

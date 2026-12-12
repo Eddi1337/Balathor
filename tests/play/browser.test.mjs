@@ -676,3 +676,24 @@ test("darts with the mouse: three press-and-release throws finish the round and 
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("group dungeon through the UI: E at the entrance, Enter, and recalling home clears the dungeon panel", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const { createRequire } = await import("node:module");
+    const gd = createRequire(import.meta.url)("../../server/src/groupDungeons.js");
+    const entrance = gd.GROUP_DUNGEON_ENTRANCES[0];
+    await page.eval(`send({ type: "modTeleport", x: ${entrance.x}, y: ${entrance.y + 2} }); true`);
+    await delay(1000);
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`!groupDungeonOfferPanel.classList.contains("hidden")`, { label: "entrance window", timeout: 4000 });
+    await page.eval(`groupDungeonOfferEnter.click(); true`);
+    await page.waitFor(`!groupDungeonHud.classList.contains("hidden")`, { label: "dungeon panel", timeout: 5000 });
+    const me = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
+    assert.ok(gd.pointInsideGroupDungeon(me.x, me.y), "inside the instance");
+    await page.holdKey("h", 80, "KeyH");
+    await page.waitFor(`(() => { const p = state.players.get(state.selfId); return Math.abs(p.y - ${me.y}) > 500; })()`, { label: "recalled home", timeout: 8000 });
+    await page.waitFor(`groupDungeonHud.classList.contains("hidden")`, { label: "dungeon panel gone after recall", timeout: 3000 });
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
