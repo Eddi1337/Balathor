@@ -4746,6 +4746,11 @@ function wireUi() {
     if (tryRideCaravanAtClick(world.x, world.y)) {
       return;
     }
+    // Nothing to interact with: a left mouse click attacks toward the cursor (both views).
+    // Touch taps don't (phones have the Attack button), and neither do ship stations.
+    if (event.button === 0 && event.pointerType === "mouse" && !isSelfOnShip() && !playerAttackBlockedBySafeZone()) {
+      sendAttack(world.x, world.y);
+    }
   });
 
   document.addEventListener("pointerdown", (e) => {
@@ -8041,7 +8046,7 @@ function init3DControls() {
       drag.x = event.clientX;
       drag.y = event.clientY;
       drag.moved += Math.abs(dx) + Math.abs(dy);
-      if (drag.moved > 6 || drag.button === 2) {
+      if (drag.moved > (drag.button === 0 && event.pointerType === "mouse" ? 14 : 6) || drag.button === 2) {
         const sens = event.pointerType === "touch" ? 0.008 : 0.006;
         state.cam3D.yaw -= dx * sens;
         state.cam3D.pitch = Math.max(0.08, Math.min(1.35, state.cam3D.pitch + dy * sens));
@@ -8056,7 +8061,7 @@ function init3DControls() {
     if (!drag.active || event.pointerId !== drag.id) return;
     drag.active = false;
     canvas3d.releasePointerCapture?.(event.pointerId);
-    if (cancelled || drag.moved > 6 || !is3DActive()) return;
+    if (cancelled || drag.moved > (drag.button === 0 && event.pointerType === "mouse" ? 14 : 6) || !is3DActive()) return;
     // Cube World style: a plain left click on a monster attacks it.
     if (drag.button === 0 && event.pointerType !== "touch") {
       const hit = Render3D.screenToWorld(event.clientX, event.clientY);

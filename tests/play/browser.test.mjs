@@ -1230,3 +1230,38 @@ test("3D: riding a horse shows you on a horse", { skip }, async () => {
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("desktop: a left click on open ground attacks toward the cursor (2D and 3D)", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    // Out of the starting safe zone, on open ground.
+    await page.eval(`send({ type: "modTeleport", x: 60, y: 60 }); true`);
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 60, state.players.get(state.selfId).y - 60) < 1`, { label: "open field" });
+    await delay(500);
+    const lastAttack = () => page.eval(`state.players.get(state.selfId).lastAttackAt || 0`);
+    const click = async (x, y) => {
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+      await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+      await delay(250);
+    };
+    // 2D: click a little to the right of your character.
+    const c = await page.eval(`(() => { const r = canvas.getBoundingClientRect(); return { x: r.left + r.width / 2 + 120, y: r.top + r.height / 2 }; })()`);
+    let before = await lastAttack();
+    await click(c.x, c.y);
+    assert.ok((await lastAttack()) > before, "2D: the click attacked");
+    // 3D: click the ground ahead.
+    if (await page.eval(`render3DSupported()`)) {
+      await page.eval(`set3DMode(true); Render3D.setQuality(0); true`);
+      await page.waitFor(`is3DActive() && Render3D.stats().chunks > 2`, { label: "3D on", timeout: 20000 });
+      await delay(800);
+      const p = await page.eval(`(() => { const me = state.players.get(state.selfId); return Render3D.projectToScreen(me.renderX + 3, me.renderY - 1, 0); })()`);
+      before = await lastAttack();
+      await click(p.x, p.y);
+      assert.ok((await lastAttack()) > before, "3D: the click attacked");
+      await page.eval(`set3DMode(false); Render3D.setQuality(3, false); true`);
+    }
+    // (Clicking an NPC still talks to them instead: see the Guide Rin quest test.)
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
