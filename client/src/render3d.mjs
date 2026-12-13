@@ -1526,7 +1526,7 @@ import * as THREE from "three";
         entityFigures.set(ent.id, fig);
       }
       const ground = heightAt(ent.x, ent.y);
-      const gy = fig.userData.gy === undefined ? ground : fig.userData.gy + (ground - fig.userData.gy) * 0.25;
+      const gy = fig.userData.gy === undefined ? ground : fig.userData.gy + (ground - fig.userData.gy) * ease(0.25);
       fig.userData.gy = gy;
       fig.position.set(ent.x, gy, ent.y);
       // Smoothly turn toward the facing angle (+x is "forward" for the inner group).
@@ -1534,9 +1534,10 @@ import * as THREE from "three";
       const cur = fig.userData.yaw ?? want;
       let d = want - cur;
       d = Math.atan2(Math.sin(d), Math.cos(d));
-      fig.userData.yaw = cur + d * 0.3;
+      fig.userData.yaw = cur + d * ease(0.3);
       fig.rotation.y = fig.userData.yaw;
       animateFigure(fig, ent, now);
+      maybeKickDust(fig, ent, now);
       // Labels keep a readable size: smaller up close, larger far away (within limits).
       if (fig.userData.label) {
         const d = camera.position.distanceTo(fig.position);
@@ -1561,7 +1562,7 @@ import * as THREE from "three";
     if (!p) return;
     const phase = (ent.bob || 0);
     const moving = Boolean(ent.moving);
-    const amt = fig.userData.swing = (fig.userData.swing || 0) + ((moving ? 1 : 0) - (fig.userData.swing || 0)) * 0.2;
+    const amt = fig.userData.swing = (fig.userData.swing || 0) + ((moving ? 1 : 0) - (fig.userData.swing || 0)) * ease(0.2);
     const t = now / 1000;
     if (ent.kind === "slime") {
       const s = Math.sin(t * 5 + phase);
@@ -1597,7 +1598,7 @@ import * as THREE from "three";
     p.inner.rotation.z = -0.13 * amt;
     p.head.rotation.x = Math.sin(t * 0.9 + phase) * 0.04 * (1 - amt);
     // Attack: the weapon hand thrusts forward and the weapon swings down through it.
-    const atk = fig.userData.atk = (fig.userData.atk || 0) + ((ent.attacking ? 1 : 0) - (fig.userData.atk || 0)) * (ent.attacking ? 0.55 : 0.18);
+    const atk = fig.userData.atk = (fig.userData.atk || 0) + ((ent.attacking ? 1 : 0) - (fig.userData.atk || 0)) * ease(ent.attacking ? 0.55 : 0.18);
     if (atk > 0.01) {
       p.handR.position.x += atk * 0.42;
       p.handR.position.y += atk * 0.22;
@@ -1606,6 +1607,51 @@ import * as THREE from "three";
     } else {
       p.weapon.rotation.z = 0;
       p.upper.rotation.y = 0;
+    }
+  }
+
+  // ── dust: little voxel puffs kicked up by running feet ─────────────────────────────
+  const dustPool = [];
+  const dustLive = [];
+  let dustMat = null, dustGeo = null;
+  function maybeKickDust(fig, ent, now) {
+    if (!ent.moving || ent.kind === "slime" || quality < 1) return;
+    const theme = themeCfg;
+    if (!theme.cubeWorld && currentTheme !== "alien") return;
+    const last = fig.userData.dustAt || 0;
+    if (now - last < 170) return;
+    fig.userData.dustAt = now;
+    if (dustLive.length > 80) return;
+    if (!dustMat) {
+      dustMat = new T.MeshLambertMaterial({ color: 0xe9e2d0, transparent: true, opacity: 0.55, depthWrite: false });
+      dustGeo = new T.BoxGeometry(0.16, 0.16, 0.16);
+    }
+    const m = dustPool.pop() || new T.Mesh(dustGeo, dustMat);
+    m.userData.ownMaterial = false;
+    m.position.set(fig.position.x + (Math.random() - 0.5) * 0.3, fig.position.y + 0.06, fig.position.z + (Math.random() - 0.5) * 0.3);
+    m.userData.born = now;
+    m.userData.vx = (Math.random() - 0.5) * 0.6;
+    m.userData.vz = (Math.random() - 0.5) * 0.6;
+    m.scale.setScalar(1);
+    m.castShadow = false;
+    fxGroup.add(m);
+    dustLive.push(m);
+  }
+  function updateDust(now) {
+    for (let i = dustLive.length - 1; i >= 0; i--) {
+      const m = dustLive[i];
+      const age = (now - m.userData.born) / 1000;
+      if (age > 0.6) {
+        fxGroup.remove(m);
+        dustLive.splice(i, 1);
+        dustPool.push(m);
+        continue;
+      }
+      m.position.x += m.userData.vx * frameDt;
+      m.position.z += m.userData.vz * frameDt;
+      m.position.y += 0.5 * frameDt;
+      m.scale.setScalar(1 + age * 1.6);
+      m.rotation.y += frameDt * 2;
     }
   }
 
@@ -1719,15 +1765,19 @@ import * as THREE from "three";
   // Third-person orbit around the player. yaw = 0 looks toward +y (south on the map);
   // main.js starts at yaw = PI so the default view matches the 2D map (north is up).
   const camSmooth = { x: 0, y: 0, z: 0, init: false };
+  let frameDt = 1 / 60;
+  // Frame-rate independent easing: the fraction to close per frame for a given rate (per 60 fps
+  // frame), so a slow GPU doesn't make the camera lag or turns feel sluggish.
+  const ease = (perFrame60) => 1 - Math.pow(1 - perFrame60, frameDt * 60);
   function updateCamera(ctx) {
     const tx = ctx.camX, tz = ctx.camY;
     const ground = heightAt(tx, tz);
     // Snap instead of easing after a teleport: easing flew the camera across thousands of tiles
     // of unloaded fog, a white screen for several frames on a slow GPU.
     if (!camSmooth.init || Math.hypot(tx - camSmooth.x, tz - camSmooth.z) > 24) { camSmooth.x = tx; camSmooth.y = ground; camSmooth.z = tz; camSmooth.init = true; }
-    camSmooth.x += (tx - camSmooth.x) * 0.35;
-    camSmooth.z += (tz - camSmooth.z) * 0.35;
-    camSmooth.y += (ground - camSmooth.y) * 0.12;
+    camSmooth.x += (tx - camSmooth.x) * ease(0.35);
+    camSmooth.z += (tz - camSmooth.z) * ease(0.35);
+    camSmooth.y += (ground - camSmooth.y) * ease(0.12);
     const yaw = Number(ctx.yaw) || 0;
     const pitch = Math.max(0.08, Math.min(1.35, Number(ctx.pitch) || 0.42));
     const dist = Math.max(4, Math.min(30, Number(ctx.dist) || 11));
@@ -1853,9 +1903,12 @@ import * as THREE from "three";
 
   // ── public per-frame entry ────────────────────────────────────────────────────────
   let lastFrameStats = { chunks: 0, queued: 0, entities: 0 };
+  let lastNow = 0;
   function frame(ctx) {
     if (!ready) return;
     const now = performance.now();
+    frameDt = lastNow ? Math.min(0.1, Math.max(0.001, (now - lastNow) / 1000)) : 1 / 60;
+    lastNow = now;
     if (ctx.TILE) TILE = ctx.TILE;
     if (ctx.chunkSize) chunkSize = ctx.chunkSize;
     tileColorsFn = ctx.getTileColors || tileColorsFn;
@@ -1872,6 +1925,7 @@ import * as THREE from "three";
     syncShips(ctx, now);
     syncProps(ctx, now);
     syncFx(ctx, now);
+    updateDust(now);
     updateCamera(ctx);
     cutoutUniforms.uCam.value.copy(camera.position);
     cutoutUniforms.uPlayer.value.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 1.0, ctx.camY);
@@ -1907,6 +1961,8 @@ import * as THREE from "three";
     shipModels.clear();
     for (const [, m] of propMeshes) { propGroup.remove(m); m.geometry.dispose(); }
     propMeshes.clear();
+    for (const m of dustLive) { fxGroup.remove(m); dustPool.push(m); }
+    dustLive.length = 0;
     camSmooth.init = false;
   }
 

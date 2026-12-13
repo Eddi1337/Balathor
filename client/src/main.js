@@ -8057,6 +8057,16 @@ function init3DControls() {
     drag.active = false;
     canvas3d.releasePointerCapture?.(event.pointerId);
     if (cancelled || drag.moved > 6 || !is3DActive()) return;
+    // Cube World style: a plain left click on a monster attacks it.
+    if (drag.button === 0 && event.pointerType !== "touch") {
+      const hit = Render3D.screenToWorld(event.clientX, event.clientY);
+      if (hit && typeof hit.entity === "string" && hit.entity.startsWith("m:")) {
+        state.lastPointerWorldX = hit.x;
+        state.lastPointerWorldY = hit.y;
+        sendAttack(hit.x, hit.y);
+        return;
+      }
+    }
     // A plain click/tap: run the same world click handling the 2D canvas uses.
     updatePointerWorld(event);
     const init = { clientX: event.clientX, clientY: event.clientY, button: drag.button, buttons: 0, pointerType: event.pointerType, bubbles: true, cancelable: true };

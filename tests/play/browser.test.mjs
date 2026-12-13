@@ -830,12 +830,14 @@ test("3D view: renders, D moves right on screen, a click reaches the world, and 
     await page.waitFor(`is3DActive() && Render3D.stats().chunks > 4`, { label: "3D terrain built", timeout: 20000 });
     // D is camera-relative: with the default camera it moves the character right on screen.
     const before = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
-    const sx0 = await page.eval(`Render3D.projectToScreen(${before.x}, ${before.y}).x`);
     await page.holdKey("d", 700, "KeyD");
     // Software WebGL renders slowly here, so give the snapshot a moment to land.
     await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${before.x}, state.players.get(state.selfId).y - ${before.y}) > 1`, { label: "D moves the character", timeout: 6000 });
     await delay(300);
     const after = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
+    // Both points through the same (current) camera: the camera follows you, so the start
+    // point must be projected now too.
+    const sx0 = await page.eval(`Render3D.projectToScreen(${before.x}, ${before.y}).x`);
     const sx1 = await page.eval(`Render3D.projectToScreen(${after.x}, ${after.y}).x`);
     assert.ok(Math.hypot(after.x - before.x, after.y - before.y) > 1, "the character moved");
     assert.ok(sx1 - sx0 > 40, `D moved the character right on screen (${(sx1 - sx0).toFixed(0)} px)`);
@@ -1083,6 +1085,44 @@ test("3D: your own character is not tinted by its x-ray silhouette when nothing 
     assert.ok(off && on, "found your figure's silhouette");
     const diff = Math.max(...on.map((v, i) => Math.abs(v - off[i])));
     assert.ok(diff < 6, `silhouette changes your visible colours by ${diff.toFixed(1)} (on ${on.map(Math.round)} vs off ${off.map(Math.round)})`);
+    await page.eval(`Render3D.setQuality(3, false); true`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
+
+test("3D: left-clicking a monster attacks it (Cube World style)", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    // The forest edge north-west of town has goblins.
+    await page.eval(`send({ type: "modTeleport", x: -38, y: 132 }); true`);
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x + 38, state.players.get(state.selfId).y - 132) < 2`, { label: "at the forest" });
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); state.cam3D.dist = 9; true`);
+    await page.waitFor(`is3DActive() && [...state.mobs.values()].some((m) => !m.dead && Math.hypot(m.x - state.players.get(state.selfId).x, m.y - state.players.get(state.selfId).y) < 12)`, { label: "a monster nearby", timeout: 15000 });
+    await delay(1200);
+    let clicked = false;
+    for (let attempt = 0; attempt < 6 && !clicked; attempt += 1) {
+      // Face the nearest monster and click the middle of its body.
+      const target = await page.eval(`(() => {
+        const me = state.players.get(state.selfId);
+        const mobs = [...state.mobs.values()].filter((m) => !m.dead).sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y));
+        const m = mobs[0];
+        if (!m) return null;
+        const mx = m.renderX ?? m.x, my = m.renderY ?? m.y;
+        state.cam3D.yaw = Math.atan2(mx - me.renderX, my - me.renderY);
+        render3DFrame();
+        const p = Render3D.projectToScreen(mx, my, 0.5);
+        const hit = Render3D.screenToWorld(p.x, p.y);
+        return { x: p.x, y: p.y, hit };
+      })()`);
+      if (!target || !target.hit || !String(target.hit.entity || "").startsWith("m:")) { await delay(500); continue; }
+      const before = await page.eval(`state.players.get(state.selfId).lastAttackAt || 0`);
+      await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: target.x, y: target.y, button: "left", buttons: 1, clickCount: 1 });
+      await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: target.x, y: target.y, button: "left", buttons: 0, clickCount: 1 });
+      await delay(200);
+      clicked = (await page.eval(`state.players.get(state.selfId).lastAttackAt || 0`)) > before;
+    }
+    assert.ok(clicked, "the click on the monster sent an attack");
     await page.eval(`Render3D.setQuality(3, false); true`);
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
