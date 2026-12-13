@@ -16447,10 +16447,15 @@ function normalizeView(view, player = null) {
   return {
     x: Number.isFinite(x) ? x : fallback.x,
     y: Number.isFinite(y) ? y : fallback.y,
-    halfW: Number.isFinite(halfW) ? Math.max(6, Math.min(220, halfW)) : fallback.halfW,
-    halfH: Number.isFinite(halfH) ? Math.max(4, Math.min(140, halfH)) : fallback.halfH
+    halfW: Number.isFinite(halfW) ? Math.max(6, Math.min(MAX_VIEW_HALF_W, halfW)) : fallback.halfW,
+    halfH: Number.isFinite(halfH) ? Math.max(4, Math.min(MAX_VIEW_HALF_H, halfH)) : fallback.halfH
   };
 }
+
+// Snapshot size grows with the view area: a +-220 x 140 view made ~400 KB snapshots, 15 times a
+// second (~6 MB/s for one client). +-100 x 70 still covers a mod zoomed far out on a big screen.
+const MAX_VIEW_HALF_W = 100;
+const MAX_VIEW_HALF_H = 70;
 
 function sanitizeUsername(value) {
   const normalized = String(value || "")

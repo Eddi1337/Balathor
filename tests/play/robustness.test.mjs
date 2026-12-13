@@ -250,3 +250,25 @@ test("a flood of login attempts cannot freeze the game for players", async () =>
     player.close();
   });
 });
+
+test("a client cannot ask for a huge view: snapshots stay within +-100 x 70 tiles", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const cx = bot.self.x, cy = bot.self.y;
+    bot.send({ type: "view", view: { x: cx, y: cy, halfW: 5000, halfH: 5000 } });
+    await delay(800);
+    const m0 = bot.messages.length;
+    await bot.waitUntil(() => bot.messages.slice(m0).some((m) => m.type === "snapshot"), { label: "a snapshot after the view change" });
+    const snap = bot.messages.slice(m0).find((m) => m.type === "snapshot");
+    const far = [];
+    for (const key of ["npcs", "mobs", "chests", "groundItems"]) {
+      for (const e of snap[key] || []) {
+        if (Math.abs(e.x - cx) > 116 || Math.abs(e.y - cy) > 86) far.push(`${key} at ${e.x.toFixed(0)},${e.y.toFixed(0)}`);
+      }
+    }
+    assert.deepEqual(far.slice(0, 5), [], "nothing beyond the capped view (plus the culling margin)");
+    const bytes = JSON.stringify(snap).length;
+    assert.ok(bytes < 150000, `snapshot stays small (${bytes} bytes)`);
+    bot.close();
+  });
+});
