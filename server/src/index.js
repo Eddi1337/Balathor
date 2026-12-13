@@ -11779,6 +11779,15 @@ function handleChat(client, message) {
     return;
   }
 
+  // Slash commands are never said out loud: "/w friend meet me at the docks" used to go to
+  // everyone nearby, word for word, because there was no whisper and unknown commands fell
+  // through to public chat.
+  if (text.startsWith("/")) {
+    client.lastChatAt = now;
+    handleChatCommand(client, text);
+    return;
+  }
+
   client.lastChatAt = now;
   const chatRow = {
     kind: client.player.isMod ? "mod" : "player",
@@ -11801,6 +11810,52 @@ function handleChat(client, message) {
  * Post a chat line. System lines go to everyone and into the shared history, so personal
  * feedback ("You rest on the bench") must pass `toClient`: it then goes to that player only.
  */
+function sendPrivateChat(toClient, fields) {
+  send(toClient, { type: "chat", id: crypto.randomUUID(), x: null, y: null, serverTime: Date.now(), ...fields });
+}
+
+function handleChatCommand(client, text) {
+  const whisper = /^\/(?:w|whisper|tell|msg)\s+(\S+)\s+(.+)$/i.exec(text);
+  if (whisper) {
+    const wanted = whisper[1].toLowerCase();
+    const body = whisper[2].trim();
+    let target = null;
+    for (const other of clients.values()) {
+      if (other.player && typeof other.player.name === "string" && other.player.name.toLowerCase() === wanted) {
+        target = other;
+        break;
+      }
+    }
+    if (!target) {
+      send(client, { type: "serverMessage", message: "whisper_not_found", playerName: whisper[1].slice(0, 32) });
+      return;
+    }
+    if (target === client) {
+      send(client, { type: "serverMessage", message: "whisper_self" });
+      return;
+    }
+    const fields = { kind: "whisper", fromId: client.player.id, name: client.player.name, toName: target.player.name, text: body };
+    sendPrivateChat(target, fields);
+    sendPrivateChat(client, { ...fields, outgoing: true });
+    return;
+  }
+  const partyChat = /^\/(?:p|party)\s+(.+)$/i.exec(text);
+  if (partyChat) {
+    const view = social ? social.getPartyView(client) : null;
+    const memberIds = new Set((view?.members || []).map((m) => m.id).filter(Boolean));
+    if (memberIds.size < 2) {
+      send(client, { type: "serverMessage", message: "party_chat_no_party" });
+      return;
+    }
+    const fields = { kind: "party", fromId: client.player.id, name: client.player.name, text: partyChat[1].trim() };
+    for (const other of clients.values()) {
+      if (other.player && memberIds.has(other.player.id)) sendPrivateChat(other, fields);
+    }
+    return;
+  }
+  send(client, { type: "serverMessage", message: "chat_unknown_command" });
+}
+
 function pushChat({ kind, fromId = null, name, text, x = null, y = null, modChatTag = null, toClient = null }) {
   const message = {
     type: "chat",

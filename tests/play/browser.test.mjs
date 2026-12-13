@@ -751,3 +751,24 @@ test("phone Attack button aims at the nearest monster, even when the character f
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("chat: Enter on the Friends tab goes back to Messages and a whisper arrives privately", { skip }, async () => {
+  await withGame(async ({ page, server }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const { GameBot } = await import("../lib/gameBot.mjs");
+    const pal = await new GameBot(server.url).createCharacter();
+    try {
+      await page.eval(`document.querySelector('[data-chat-tab="friends"]').click(); true`);
+      assert.equal(await page.eval(`chatInput.offsetParent === null`), true, "the Friends tab hides the message box");
+      await page.holdKey("Enter", 50, "Enter");
+      await page.waitFor(`document.activeElement === chatInput`, { label: "Enter focuses chat", timeout: 2000 });
+      await page.type(`/w ${pal.self.name} see you at the docks`);
+      await page.holdKey("Enter", 50, "Enter");
+      await pal.waitUntil(() => pal.messages.some((m) => m.type === "chat" && m.kind === "whisper" && m.text === "see you at the docks"), { label: "whisper delivered" });
+      await page.waitFor(`[...document.querySelectorAll("#chatMessages > *")].some((e) => e.textContent.startsWith("To ${pal.self.name}:"))`, { label: "sender sees the whisper", timeout: 3000 });
+      assert.deepEqual(page.errors(), [], "no console errors");
+    } finally {
+      pal.close();
+    }
+  }, { desktop: true });
+});

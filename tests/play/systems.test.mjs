@@ -471,6 +471,42 @@ test("group dungeon: enter solo, find monsters, and a relog brings you back to t
   });
 });
 
+test("whispers and party chat are private; unknown slash commands are never said out loud", async () => {
+  await withServer(async (server) => {
+    // Alice and Bob stand right next to Eve, well within public chat range.
+    const eve = await new GameBot(server.url).createCharacter();
+    const alice = await new GameBot(server.url).login("testmod", "test-mod-password");
+    const bob = await new GameBot(server.url).login("testmod2", "test-mod-password-2");
+    await alice.modTeleport(eve.self.x + 1.5, eve.self.y);
+    await bob.modTeleport(eve.self.x - 1.5, eve.self.y);
+    await delay(300);
+    const heard = (bot, from, re) => bot.messages.slice(from).filter((m) => m.type === "chat" && re.test(m.text || ""));
+    let b0 = bob.messages.length, e0 = eve.messages.length, a0 = alice.messages.length;
+    alice.send({ type: "chat", text: `/w ${bob.self.name.toUpperCase()} meet me at the docks` });
+    await bob.waitUntil(() => heard(bob, b0, /meet me at the docks/).length > 0, { label: "bob gets the whisper" });
+    const toBob = heard(bob, b0, /meet me at the docks/)[0];
+    assert.equal(toBob.kind, "whisper");
+    assert.equal(toBob.text, "meet me at the docks", "the command itself is not part of the message");
+    await alice.waitUntil(() => heard(alice, a0, /meet me at the docks/).some((m) => m.outgoing), { label: "alice sees her own whisper" });
+    await delay(1100); // chat cooldown
+    alice.send({ type: "chat", text: "/shout everyone listen" });
+    await alice.waitUntil(() => alice.serverMessages.some((m) => m.message === "chat_unknown_command"), { label: "unknown command answered" });
+    await delay(1100);
+    alice.send({ type: "chat", text: "/w nobodyhere hello" });
+    await alice.waitUntil(() => alice.serverMessages.some((m) => m.message === "whisper_not_found" && m.playerName === "nobodyhere"), { label: "unknown player answered" });
+    // Party chat reaches the party only.
+    bob.send({ type: "partyJoin", targetPlayerId: alice.selfId });
+    await bob.waitUntil(() => bob.messages.findLast((m) => m.type === "snapshot")?.party?.members?.length === 2, { label: "bob joins alice's party" });
+    await delay(1100);
+    b0 = bob.messages.length;
+    alice.send({ type: "chat", text: "/p pull the boss on three" });
+    await bob.waitUntil(() => heard(bob, b0, /pull the boss/).some((m) => m.kind === "party"), { label: "party member hears party chat" });
+    await delay(400);
+    assert.deepEqual(heard(eve, e0, /docks|everyone listen|nobodyhere|pull the boss|\/w|\/p /).map((m) => m.text), [], "the bystander heard none of it");
+    for (const bot of [alice, bob, eve]) bot.close();
+  }, { MOD_ACCOUNTS: "testmod:test-mod-password:testmod,testmod2:test-mod-password-2:testmod2" });
+});
+
 test("personal messages stay personal: others do not see your waypoint, dungeon or bench chat", async () => {
   await withServer(async (server) => {
     const watcher = await new GameBot(server.url).createCharacter();

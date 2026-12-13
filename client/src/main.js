@@ -235,6 +235,8 @@ const CHAT_COMMANDS = [
   { cmd: "/sci",    desc: "Teleport to the orbital square" },
   { cmd: "/stuck",  desc: "Teleport to spawn if stuck" },
   { cmd: "/home",   desc: "Teleport to your house" },
+  { cmd: "/w ",     desc: "Whisper: /w name message" },
+  { cmd: "/p ",     desc: "Party chat: /p message" },
   { cmd: "/dance",  kind: "dance", desc: "Do a little dance" },
   { cmd: "/wave",   kind: "wave",  desc: "Wave to nearby players" },
   { cmd: "/laugh",  kind: "laugh", desc: "Laugh out loud" },
@@ -2679,6 +2681,10 @@ var SERVER_MESSAGE_TEXT = {
   group_dungeon_no_slots: () => "Every instance of that dungeon is busy. Try again soon.",
   no_fishing_session: () => "You are not fishing right now.",
   nothing_nearby: () => "Nothing to use here.",
+  whisper_not_found: (m) => `Nobody called ${m.playerName || "that"} is online.`,
+  whisper_self: () => "You can't whisper to yourself.",
+  party_chat_no_party: () => "You're not in a party with anyone online.",
+  chat_unknown_command: () => "Unknown command. Try /w name message, /p message, /home, /stuck, /dance, /wave, /laugh, /cry, /cheer or /bow.",
   chest_empty: () => "That chest is empty.",
   chest_too_far: () => "Move closer to the chest.",
   item_gone: () => "Someone already picked that up.",
@@ -4973,6 +4979,9 @@ function wireUi() {
       // On touch devices (touchscreen laptops too) chat starts minimized; a hidden input cannot
       // take focus, so Enter did nothing and the message went to game shortcuts instead.
       if (state.chatMinimized) setChatMinimized(false);
+      // The Friends tab hides the message box; Enter on it did nothing and the typing went to
+      // game shortcuts.
+      if (state.chatSubTab === "friends") setChatSubTab("messages");
       chatInput.focus();
       return;
     }
@@ -7658,11 +7667,19 @@ function indexChunkSpaceObjects(chunk) {
 function appendChat(message) {
   rememberSpeechBubble(message);
   const line = document.createElement("div");
-  const kindClass = message.kind === "system" ? "system" : message.kind === "npc" ? "npc" : message.kind === "mod" ? "mod" : "player";
+  const kindClass = message.kind === "system" ? "system" : message.kind === "npc" ? "npc" : message.kind === "mod" ? "mod"
+    : message.kind === "whisper" ? "whisper" : message.kind === "party" ? "party" : "player";
   line.className = `chat-line ${kindClass}`;
 
   if (message.kind === "system") {
     line.textContent = message.text;
+  } else if (message.kind === "whisper" || message.kind === "party") {
+    const name = document.createElement("span");
+    name.className = "chat-name";
+    name.textContent = message.kind === "party"
+      ? `[Party] ${message.name}: `
+      : message.outgoing ? `To ${message.toName}: ` : `${message.name} whispers: `;
+    line.append(name, document.createTextNode(message.text));
   } else {
     const name = document.createElement("span");
     name.className = "chat-name";
