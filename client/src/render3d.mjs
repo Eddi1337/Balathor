@@ -184,6 +184,14 @@ import * as THREE from "three";
     pushTriC(b, p0, p2, p3, c0, c2, c3);
   }
   function pushQuad(b, p0, p1, p2, p3, col) { pushQuad4(b, p0, p1, p2, p3, col, col, col, col); }
+  // Per-corner brightness a0..a3 (voxel ambient occlusion). The diagonal is chosen so the
+  // darker corners don't smear across the quad (the classic voxel AO "anisotropy" fix).
+  function pushQuadAO(b, p0, p1, p2, p3, col, a0, a1, a2, a3) {
+    const c0 = col.clone().multiplyScalar(a0), c1 = col.clone().multiplyScalar(a1);
+    const c2 = col.clone().multiplyScalar(a2), c3 = col.clone().multiplyScalar(a3);
+    if (a0 + a2 >= a1 + a3) { pushTriC(b, p0, p1, p2, c0, c1, c2); pushTriC(b, p0, p2, p3, c0, c2, c3); }
+    else { pushTriC(b, p1, p2, p3, c1, c2, c3); pushTriC(b, p1, p3, p0, c1, c3, c0); }
+  }
 
   // Axis-aligned box from min corner to max corner; sides fade darker toward the bottom (fake AO).
   function pushBoxMinMax(b, x0, y0, z0, x1, y1, z1, col, colTop, aoBottom = 0.78) {
@@ -248,11 +256,37 @@ import * as THREE from "three";
         }`
       );
     };
+    addVoxelGrain(matTerrain, 3.0, 0.1, "terrain");
+    addVoxelGrain(matTall, 3.0, 0.16, "tall");
     matWater = new T.MeshPhongMaterial({ color: 0x3aa2d6, transparent: true, opacity: 0.74, shininess: 110, specular: 0xbfe6ff, depthWrite: false });
     matGlow = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     matGlow.color.setScalar(2.4); // glows run hot so the bloom pass picks them up
     matFigure = new T.MeshLambertMaterial({ vertexColors: true });
     matCloud = new T.MeshLambertMaterial({ color: 0xffffff, emissive: 0x9aa6b8, emissiveIntensity: 0.35 });
+  }
+
+  // Cube World is built from small voxels. Our blocks are a whole tile, so each fragment is
+  // shaded by a hash of the small voxel cell it falls in (world space, nudged inside the face):
+  // big faces read as many little cubes at zero geometry cost.
+  function addVoxelGrain(mat, scale, amount, key) {
+    const prev = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, r) => {
+      if (prev) prev.call(mat, shader, r);
+      shader.vertexShader = "varying vec3 vGrainPos;\nvarying vec3 vGrainNor;\n" + shader.vertexShader.replace(
+        "#include <project_vertex>",
+        "#include <project_vertex>\n  vGrainPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vGrainNor = normalize(mat3(modelMatrix) * objectNormal);"
+      );
+      shader.fragmentShader = "varying vec3 vGrainPos;\nvarying vec3 vGrainNor;\nfloat grainHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n" + shader.fragmentShader.replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+        {
+          vec3 cell = floor(vGrainPos * ${scale.toFixed(2)} - vGrainNor * 0.02);
+          diffuseColor.rgb *= ${(1 - amount * 0.5).toFixed(3)} + ${amount.toFixed(3)} * grainHash(cell);
+        }`
+      );
+    };
+    // Materials with different shader edits must not share a cached program.
+    mat.customProgramCacheKey = () => "voxel-grain-" + key;
   }
 
   function disposeObject(obj) {
@@ -495,7 +529,7 @@ import * as THREE from "three";
           this.material = new T.ShaderMaterial({
             depthTest: false,
             depthWrite: false,
-            uniforms: { tDiffuse: { value: null }, vignette: { value: 0.32 }, saturation: { value: 1.18 } },
+            uniforms: { tDiffuse: { value: null }, vignette: { value: 0.32 }, saturation: { value: 1.1 } },
             vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
             fragmentShader: `
               uniform sampler2D tDiffuse; uniform float vignette; uniform float saturation; varying vec2 vUv;
@@ -541,8 +575,8 @@ import * as THREE from "three";
 
   // ── per-theme atmosphere ────────────────────────────────────────────────────
   const THEMES = {
-    fantasy:  { zenith: 0x3d8fe0, horizon: 0xcfe9ff, ground: 0x4f8b49, fog: [42, 98], sun: 2.6, hemi: 0.95, rays: 1.0, stars: 0, clouds: true },
-    nautical: { zenith: 0x2f86d8, horizon: 0xd6f0ff, ground: 0x2a7fb0, fog: [48, 100], sun: 2.6, hemi: 1.0, rays: 1.0, stars: 0, clouds: true },
+    fantasy:  { zenith: 0x3b8ee8, horizon: 0xd2ecff, ground: 0x5aae3e, fog: [46, 102], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
+    nautical: { zenith: 0x2f86d8, horizon: 0xd6f0ff, ground: 0x2a7fb0, fog: [48, 104], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
     alien:    { zenith: 0x2a1446, horizon: 0x8a4fb0, ground: 0x2b3a2e, fog: [36, 96], sun: 1.6, hemi: 0.7, rays: 0.7, stars: 0.6, clouds: false },
     "sci-fi": { zenith: 0x03040a, horizon: 0x162034, ground: 0x10161f, fog: [36, 96], sun: 1.0, hemi: 0.65, rays: 0, stars: 1.0, clouds: false, torch: 12 },
     dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [22, 70], sun: 0.6, hemi: 0.85, rays: 0, stars: 0, clouds: false, torch: 34 }
@@ -556,7 +590,10 @@ import * as THREE from "three";
     sky.material.uniforms.sunStrength.value = themeCfg.rays > 0 ? 1 : 0;
     sky.material.uniforms.stars.value = themeCfg.stars;
     scene.fog = new T.Fog(horizon, themeCfg.fog[0], themeCfg.fog[1]);
-    scene.background = horizon;
+    scene.background = horizon.clone();
+    sun.color.setHex(0xfff1d6);
+    hemi.color.setHex(0xd4ebff);
+    hemi.groundColor.setHex(themeCfg.cubeWorld ? 0x6f8a3c : 0x5a6b3a);
     baseGround.material.color.setHex(themeCfg.ground);
     sun.intensity = themeCfg.sun;
     hemi.intensity = themeCfg.hemi;
@@ -578,11 +615,11 @@ import * as THREE from "three";
     if (tile === TILE.WATER) return WATER_BED;
     if (tile === TILE.LAVA) return -0.25;
     if (!isNatural(tile)) return 0;
-    const n = fbm(x * 0.043, y * 0.043);
-    let hill = Math.max(0, (n - 0.4) / 0.6) * 2.25;
-    if (tile === TILE.SAND) hill *= 0.35;
+    const n = fbm(x * 0.038, y * 0.038);
+    let hill = Math.max(0, (n - 0.38) / 0.62) * 3.4;
+    if (tile === TILE.SAND) hill *= 0.3;
     hill *= Math.min(1, distToBuilt / 4);
-    return Math.round(hill * 4) / 4; // terraces in quarter steps
+    return Math.round(hill * 2) / 2; // whole half-block terraces, like stacked voxels
   }
 
   function chunkKeyOf(cx, cy) { return cx + "," + cy; }
@@ -638,11 +675,36 @@ import * as THREE from "three";
   }
 
   const EARTH = new THREE.Color("#7b5a3a");
+  const AO_LEVELS = [0.56, 0.7, 0.85, 1];
   const ROCK = new THREE.Color("#8b9196");
   const TRUNK = new THREE.Color("#6e4a2c");
 
   function palette(tile) {
     return (tileColorsFn && tileColorsFn(tile, currentTheme)) || ["#4f8b49", "#6ba85c", "#35723d"];
+  }
+
+  // Cube World's ground is bright and saturated, drifting between yellow-green meadows and
+  // bluer greens over tens of tiles (not per-tile noise). Open-sky worlds only; the others keep
+  // their 2D palettes.
+  const CW = {
+    grassA: new THREE.Color("#86cc45"), grassB: new THREE.Color("#4fae3f"),
+    darkA: new THREE.Color("#45a246"), darkB: new THREE.Color("#2f8446"),
+    sandA: new THREE.Color("#f1dc9f"), sandB: new THREE.Color("#e2c47e"),
+    pathA: new THREE.Color("#d8b27a"), pathB: new THREE.Color("#c19a62"),
+    snow: new THREE.Color("#f4f9fc"), stone: new THREE.Color("#a7adb2"),
+    earth: new THREE.Color("#916a44")
+  };
+  function cubeWorldTop(tile, wx, wz, out) {
+    const biome = fbm(wx * 0.021 + 31.7, wz * 0.021 - 12.3);
+    const m = Math.max(0, Math.min(1, (biome - 0.3) / 0.45));
+    if (tile === TILE.GRASS || tile === TILE.FLOWERS) out.copy(CW.grassA).lerp(CW.grassB, m);
+    else if (tile === TILE.DARK_GRASS || tile === TILE.TREE) out.copy(CW.darkA).lerp(CW.darkB, m);
+    else if (tile === TILE.SAND) out.copy(CW.sandA).lerp(CW.sandB, m * 0.6);
+    else if (tile === TILE.PATH) out.copy(CW.pathA).lerp(CW.pathB, hash2(wx * 3, wz * 7) * 0.5);
+    else if (tile === TILE.SNOW) out.copy(CW.snow);
+    else if (tile === TILE.STONE) out.copy(CW.stone);
+    else return false;
+    return true;
   }
 
   function buildChunk(chunk) {
@@ -656,6 +718,12 @@ import * as THREE from "three";
     const minX = chunk.cx * CS, minY = chunk.cy * CS;
     const hAt = (lx, ly) => heights[(ly + 1) * B + (lx + 1)];
     const tAt = (lx, ly) => tileGrid[(ly + 1) * B + (lx + 1)];
+    // What a neighbour occludes up to: its ground, or the top of a wall standing on it.
+    const occAt = (lx, ly) => {
+      const t = tAt(lx, ly);
+      const hh = hAt(lx, ly);
+      return t === TILE.WALL || t === TILE.HULL || t === TILE.WINDOW ? hh + 1.7 : hh;
+    };
     const top = new T.Color(), side = new T.Color(), lip = new T.Color(), dark = new T.Color();
 
     for (let ly = 0; ly < CS; ly++) {
@@ -666,18 +734,28 @@ import * as THREE from "three";
         local[ly * CS + lx] = tile === TILE.WATER ? WATER_SURFACE : h;
         if (tile < 0 || tile === TILE.VOID) continue;
         const pal = palette(tile);
-        top.set(pal[0]);
-        if (tile === TILE.GRASS || tile === TILE.FLOWERS || tile === TILE.TREE) {
-          top.set(pal[0]).lerp(_c.set(pal[1] || pal[0]), hash2(wx, wz) * 0.35);
+        const cw = themeCfg.cubeWorld && cubeWorldTop(tile, wx, wz, top);
+        if (!cw) {
+          top.set(pal[0]);
+          if (tile === TILE.GRASS || tile === TILE.FLOWERS || tile === TILE.TREE) {
+            top.set(pal[0]).lerp(_c.set(pal[1] || pal[0]), hash2(wx, wz) * 0.35);
+          }
         }
-        jitter(top, wx, wz, 0.12);
+        jitter(top, wx, wz, cw ? 0.07 : 0.12);
 
-        // Column top.
-        pushQuad(terrain, [wx, h, wz], [wx, h, wz + 1], [wx + 1, h, wz + 1], [wx + 1, h, wz], top);
+        // Column top, with voxel ambient occlusion: each corner darkens for every higher
+        // neighbour touching it (both sides => fully dark crease, like Cube World's soft steps).
+        const occ = (dx, dy) => occAt(lx + dx, ly + dy) > h + 0.01 ? 1 : 0;
+        const aoAt = (sx, sz) => {
+          const s1 = occ(sx, 0), s2 = occ(0, sz), c = occ(sx, sz);
+          return AO_LEVELS[s1 && s2 ? 0 : 3 - (s1 + s2 + c)];
+        };
+        pushQuadAO(terrain, [wx, h, wz], [wx, h, wz + 1], [wx + 1, h, wz + 1], [wx + 1, h, wz], top,
+          aoAt(-1, -1), aoAt(-1, 1), aoAt(1, 1), aoAt(1, -1));
 
         // Sides where a neighbour sits lower: grass gets a green lip over earth, others a darker shade.
         const natural = isNatural(tile);
-        side.copy(natural && tile !== TILE.SAND && tile !== TILE.SNOW && tile !== TILE.STONE ? EARTH : top).multiplyScalar(natural ? 1 : 0.78);
+        side.copy(natural && tile !== TILE.SAND && tile !== TILE.SNOW && tile !== TILE.STONE ? (cw ? CW.earth : EARTH) : top).multiplyScalar(natural ? 1 : 0.78);
         jitter(side, wx + 7, wz + 3, 0.1);
         lip.copy(top).multiplyScalar(0.9);
         const nbrs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
@@ -705,13 +783,19 @@ import * as THREE from "three";
         if (tile === TILE.WATER) {
           pushQuad(water, [wx, WATER_SURFACE, wz], [wx, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz], top);
         } else if (tile === TILE.TREE || tile === TILE.HOME_TREE) {
-          pushTree(tall, wx + 0.5, h, wz + 0.5, pal, wx, wz);
+          let crowd = 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            if ((dx || dy) && (tAt(lx + dx, ly + dy) === TILE.TREE || tAt(lx + dx, ly + dy) === TILE.HOME_TREE)) crowd++;
+          }
+          pushTree(tall, wx + 0.5, h, wz + 0.5, pal, wx, wz, crowd);
         } else if (tile === TILE.STONE) {
           pushRock(tall, wx + 0.5, h, wz + 0.5, pal, wx, wz);
         } else if (tile === TILE.FLOWERS) {
           pushFlowers(terrain, wx, h, wz, pal);
         } else if (tile === TILE.GRASS || tile === TILE.DARK_GRASS) {
-          if (hash2(wx * 7, wz * 11) < 0.16) pushTuft(terrain, wx, h, wz, top);
+          const roll = hash2(wx * 7, wz * 11);
+          if (cw && roll < 0.025) pushBush(terrain, wx, h, wz);
+          else if (roll < (cw ? 0.3 : 0.16)) pushTuft(terrain, wx, h, wz, top);
         } else if (tile === TILE.WALL || tile === TILE.HULL || tile === TILE.WINDOW) {
           pushWall(tall, glow, wx, h, wz, tile, pal);
         } else if (tile === TILE.LAVA || tile === TILE.ENERGY || tile === TILE.PORTAL) {
@@ -752,38 +836,92 @@ import * as THREE from "three";
     return { terrain: make(terrain, matTerrain, true), tall: make(tall, matTall, true), water: make(water, matWater, false), glow: make(glow, matGlow, false), heights: local };
   }
 
-  // Cube World trees: a stout trunk under a cluster of leaf blocks, or a stepped pine.
-  function pushTree(b, x, h, z, pal, wx, wz) {
+  // Cube World trees: bright, rounded canopies stepped out of blocks (light on top, shaded
+  // underneath), tiered pines, and palms by the sea.
+  const LEAF_A = new THREE.Color("#4cb848"), LEAF_B = new THREE.Color("#2f9a46"), LEAF_TOP = new THREE.Color("#8bd95c");
+  const PINE = new THREE.Color("#2f8c58"), PINE_TOP = new THREE.Color("#58b36a");
+  const PALM_TRUNK = new THREE.Color("#b08a5a"), PALM_LEAF = new THREE.Color("#5cc44a");
+  const CW_TRUNK = new THREE.Color("#7c5534");
+  function pushTree(b, x, h, z, pal, wx, wz, crowd = 0) {
     const r = hash2(wx * 13, wz * 17);
-    const leafA = _c.set(pal[1] || "#2f7a4e");
-    jitter(leafA, wx, wz, 0.18);
-    const leafB = _c2.copy(leafA).multiplyScalar(0.82);
-    const leafTop = leafA.clone().offsetHSL(0.01, 0.02, 0.06);
+    // In thick woods every tile is a tree: smaller crowns at more varied heights (and more
+    // pines) keep the canopy a field of separate trees instead of one flat green carpet.
+    const dense = Math.min(1, Math.max(0, (crowd - 2) / 4));
+    const cw = themeCfg.cubeWorld;
+    const base = cw ? new T.Color().copy(LEAF_A).lerp(LEAF_B, hash2(wx * 5, wz * 3)) : new T.Color(pal[1] || "#2f7a4e");
+    jitter(base, wx, wz, 0.14);
+    const under = base.clone().multiplyScalar(0.72);
+    const light = base.clone().lerp(cw ? LEAF_TOP : base.clone().offsetHSL(0, 0.02, 0.08), 0.5);
+    const trunk = cw ? CW_TRUNK : TRUNK;
     const snowy = currentTheme === "fantasy" && pal[0] && _c3.set(pal[0]).getHSL({}).l > 0.7;
-    if (r < 0.4) {
-      // pine
-      const th = 1.0 + r * 1.2;
-      pushBox(b, x, h + th / 2, z, 0.3, th, 0.3, TRUNK, null);
-      let y = h + th * 0.6;
-      const layers = 3 + (r < 0.2 ? 1 : 0);
-      for (let i = 0; i < layers; i++) {
-        const s = 1.7 - i * 0.38;
-        pushBox(b, x, y + 0.36, z, s, 0.72, s, i % 2 ? leafB : leafA, snowy ? _c3.set("#f4f8fb") : leafTop);
-        y += 0.62;
+    const ox = (hash2(wx, wz * 9) - 0.5) * 0.24, oz = (hash2(wx * 9, wz) - 0.5) * 0.24;
+    x += ox; z += oz;
+    if (cw && currentTheme === "nautical" && r < 0.7) {
+      // Palm: a leaning segmented trunk, four drooping fronds, coconuts.
+      const lean = hash2(wx * 3, wz * 5) < 0.5 ? -1 : 1;
+      let tx = x, ty = h;
+      for (let i = 0; i < 5; i++) {
+        pushBox(b, tx, ty + 0.3, z, 0.3 - i * 0.02, 0.62, 0.3 - i * 0.02, i % 2 ? PALM_TRUNK : _c.copy(PALM_TRUNK).multiplyScalar(0.86), null, 0.9);
+        ty += 0.58; tx += lean * 0.09 * (i + 1) * 0.5;
       }
-    } else {
-      // round oak: trunk + one big block + 2-4 offset blocks
-      const th = 1.1 + r * 0.9;
-      pushBox(b, x, h + th / 2, z, 0.38, th, 0.38, TRUNK, null);
-      const cy = h + th + 0.55;
-      pushBox(b, x, cy, z, 1.65, 1.25, 1.65, leafA, leafTop);
-      const n = 2 + Math.floor(hash2(wx, wz * 3) * 3);
-      for (let i = 0; i < n; i++) {
-        const ox = (hash2(wx + i, wz) - 0.5) * 1.1, oz = (hash2(wx, wz + i * 5) - 0.5) * 1.1;
-        const s = 0.8 + hash2(wx * 3 + i, wz) * 0.5;
-        pushBox(b, x + ox, cy + 0.35 + hash2(i, wx) * 0.5, z + oz, s, s * 0.85, s, i % 2 ? leafB : leafA, leafTop);
+      const leaf = _c2.copy(PALM_LEAF); jitter(leaf, wx, wz, 0.15);
+      const leafTop = leaf.clone().offsetHSL(0, 0, 0.08);
+      pushBox(b, tx, ty + 0.12, z, 0.7, 0.3, 0.7, leaf, leafTop);
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        pushBox(b, tx + dx * 0.7, ty + 0.1, z + dz * 0.7, dx ? 0.9 : 0.36, 0.16, dz ? 0.9 : 0.36, leaf, leafTop);
+        pushBox(b, tx + dx * 1.35, ty - 0.12, z + dz * 1.35, dx ? 0.7 : 0.32, 0.14, dz ? 0.7 : 0.32, leaf, leafTop);
+        pushBox(b, tx + dx * 1.8, ty - 0.4, z + dz * 1.8, dx ? 0.36 : 0.26, 0.3, dz ? 0.36 : 0.26, leaf, leafTop);
       }
+      pushBox(b, tx + 0.22, ty - 0.18, z + 0.1, 0.2, 0.2, 0.2, _c3.set("#6b4a2a"), null);
+      pushBox(b, tx - 0.12, ty - 0.2, z - 0.2, 0.2, 0.2, 0.2, _c3.set("#6b4a2a"), null);
+      return;
     }
+    if (r < 0.35 + dense * 0.2 || snowy) {
+      // Pine: tiers that step in, each with a shaded skirt and a lighter (or snowy) top.
+      const pine = cw ? _c.copy(PINE) : _c.copy(base);
+      jitter(pine, wx * 3, wz, 0.12);
+      const pineTop = snowy ? _c3.set("#f4f8fb") : cw ? _c3.copy(PINE_TOP) : light;
+      const th = 0.7 + r * 0.8 + dense * hash2(wx * 3, wz * 7) * 1.4;
+      pushBox(b, x, h + th / 2, z, 0.34, th, 0.34, trunk, null);
+      let y = h + th;
+      const tiers = 4;
+      const pw = 1 - dense * 0.3;
+      for (let i = 0; i < tiers; i++) {
+        const w = (2.0 - i * 0.42) * pw;
+        pushBox(b, x, y + 0.16, z, w, 0.32, w, pine.clone().multiplyScalar(0.8), pine);
+        pushBox(b, x, y + 0.45, z, w * 0.82, 0.26, w * 0.82, pine, pineTop);
+        y += 0.6;
+      }
+      pushBox(b, x, y + 0.2, z, 0.34, 0.4, 0.34, pine, pineTop);
+      return;
+    }
+    // Round tree: a root flare, a thick trunk and a stepped dome of leaf blocks.
+    const th = 1.0 + r * 0.7 + dense * hash2(wx * 7, wz * 3) * 1.6;
+    pushBox(b, x, h + 0.12, z, 0.7, 0.24, 0.7, trunk.clone().multiplyScalar(0.85), trunk);
+    pushBox(b, x, h + th / 2, z, 0.46, th, 0.46, trunk, null);
+    const cy = h + th + 0.75;
+    const sc = (0.85 + hash2(wx * 7, wz * 7) * 0.35) * (1 - dense * 0.38);
+    const j = (k) => (hash2(wx + k * 17, wz - k * 11) - 0.5) * 0.16;
+    pushBox(b, x + j(1), cy - 0.62 * sc, z + j(2), 1.55 * sc, 0.34 * sc, 1.55 * sc, under, base);
+    pushBox(b, x, cy, z, 2.15 * sc, 0.95 * sc, 2.15 * sc, base, light);
+    pushBox(b, x + j(3), cy + 0.62 * sc, z + j(4), 1.6 * sc, 0.4 * sc, 1.6 * sc, base, light);
+    pushBox(b, x + j(5), cy + 0.95 * sc, z + j(6), 0.9 * sc, 0.28 * sc, 0.9 * sc, light, light);
+    // A couple of leafy bumps on the sides break up the outline.
+    const n = dense > 0.5 ? 0 : 2 + Math.floor(hash2(wx * 3, wz * 5) * 2);
+    for (let i = 0; i < n; i++) {
+      const a = hash2(wx + i * 7, wz * 3 + i) * Math.PI * 2;
+      pushBox(b, x + Math.cos(a) * 1.05 * sc, cy + (hash2(i, wx) - 0.4) * 0.5, z + Math.sin(a) * 1.05 * sc, 0.55, 0.5, 0.55, base, light);
+    }
+  }
+
+  // Small round bushes dotted over meadows.
+  function pushBush(b, wx, h, wz) {
+    const x = wx + 0.3 + hash2(wx * 5, wz) * 0.4, z = wz + 0.3 + hash2(wx, wz * 5) * 0.4;
+    const base = new T.Color().copy(LEAF_A).lerp(LEAF_B, hash2(wx, wz * 2));
+    jitter(base, wx, wz, 0.12);
+    const light = base.clone().lerp(LEAF_TOP, 0.5);
+    pushBox(b, x, h + 0.22, z, 0.7, 0.44, 0.7, base.clone().multiplyScalar(0.85), base);
+    pushBox(b, x, h + 0.5, z, 0.48, 0.2, 0.48, base, light);
   }
 
   function pushRock(b, x, h, z, pal, wx, wz) {
@@ -1098,21 +1236,27 @@ import * as THREE from "three";
     return t1 > t0 && t0 < 0.96;
   }
 
-  // ── characters: big heads, chunky limbs that swing when walking ─────────────────
+  // ── characters: Cube World style ────────────────────────────────────────────────
+  // A big head sitting on a small rounded body, and no arms or legs: hands and feet are
+  // floating blocks that stride and swing. Every part is vertex-coloured and shares one
+  // material, so a crowd costs geometry, not material switches.
   function figureMat(color) {
     const m = new T.MeshLambertMaterial({ color });
     return m;
   }
-  function limb(w, h, d, mat, pivotY) {
-    // A box hanging below its pivot (shoulder / hip) so rotation.x swings it.
-    const pivot = new T.Group();
-    const mesh = new T.Mesh(new T.BoxGeometry(w, h, d), mat);
-    mesh.position.y = -h / 2;
-    mesh.userData.ownMaterial = false;
-    pivot.add(mesh);
-    pivot.position.y = pivotY;
-    return pivot;
+  function partMesh(build) {
+    const b = newBuffers();
+    build(b);
+    const mesh = new T.Mesh(buffersToGeometry(b), matFigure);
+    mesh.userData.shared = true;
+    return mesh;
   }
+  function strHash(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0) / 4294967295;
+  }
+  const HAIR = ["#3b2a20", "#6b4a2b", "#d8b25a", "#a8452a", "#26252d", "#e7e0d2", "#8a5a3a"];
 
   function makeHumanoid(ent) {
     const g = new T.Group();
@@ -1121,82 +1265,106 @@ import * as THREE from "three";
     const body = new T.Color(ent.body || "#6f7b8a");
     const accent = new T.Color(ent.accent || ent.body || "#d8d8d8");
     const skin = new T.Color(ent.skin || "#e8b98a");
-    const mats = [figureMat(body), figureMat(accent.clone().offsetHSL(0, -0.05, -0.2)), figureMat(skin), figureMat(accent), figureMat(new T.Color(0x1d1a22))];
-    const [bodyMat, legMat, skinMat, accentMat, eyeMat] = mats;
-    g.userData.mats = mats;
+    const boots = accent.clone().offsetHSL(0, -0.1, -0.28);
+    const belt = accent.clone().offsetHSL(0, -0.05, -0.18);
+    const hair = new T.Color(HAIR[Math.floor(strHash(String(ent.id)) * HAIR.length)]);
+    const eye = new T.Color(0x1d1a22), white = new T.Color(0xffffff);
 
-    const legL = limb(0.2, 0.42, 0.2, legMat, 0.44); legL.position.z = -0.13;
-    const legR = limb(0.2, 0.42, 0.2, legMat, 0.44); legR.position.z = 0.13;
-    inner.add(legL, legR);
-    const torso = new T.Mesh(new T.BoxGeometry(0.42, 0.5, 0.56), bodyMat);
-    torso.position.y = 0.68;
-    inner.add(torso);
-    const belt = new T.Mesh(new T.BoxGeometry(0.44, 0.08, 0.58), legMat);
-    belt.position.y = 0.48;
-    inner.add(belt);
-    const armL = limb(0.16, 0.44, 0.16, bodyMat, 0.9); armL.position.z = -0.37;
-    const armR = limb(0.16, 0.44, 0.16, bodyMat, 0.9); armR.position.z = 0.37;
-    for (const a of [armL, armR]) {
-      const hand = new T.Mesh(new T.BoxGeometry(0.17, 0.14, 0.17), skinMat);
-      hand.position.y = -0.48;
-      a.add(hand);
+    // Feet: floating boots that stride.
+    const feet = [];
+    for (const fz of [-0.15, 0.15]) {
+      const foot = partMesh((b) => pushBox(b, 0.02, 0, 0, 0.3, 0.15, 0.21, boots, boots.clone().offsetHSL(0, 0, 0.06), 0.8));
+      foot.position.set(0, 0.075, fz);
+      inner.add(foot);
+      feet.push(foot);
     }
-    inner.add(armL, armR);
+    // Upper body: torso + head + floating hands move (bob, lean) together.
+    const upper = new T.Group();
+    inner.add(upper);
+    const torso = partMesh((b) => {
+      pushBox(b, 0, 0.5, 0, 0.46, 0.44, 0.56, body, body.clone().offsetHSL(0, 0, 0.07));
+      pushBox(b, 0.005, 0.33, 0, 0.48, 0.07, 0.58, belt, belt);
+      pushBox(b, 0.235, 0.55, 0, 0.02, 0.22, 0.3, body.clone().offsetHSL(0, 0.02, 0.1), null, 1);
+    });
+    upper.add(torso);
     const head = new T.Group();
-    head.position.y = 1.25;
-    const skull = new T.Mesh(new T.BoxGeometry(0.66, 0.62, 0.66), skinMat);
-    head.add(skull);
-    for (const ez of [-0.14, 0.14]) {
-      const eye = new T.Mesh(new T.BoxGeometry(0.04, 0.13, 0.09), eyeMat);
-      eye.position.set(0.335, 0.02, ez);
-      head.add(eye);
-    }
-    // Hair / headgear by class.
-    if (ent.classId === "mage") {
-      const brim = new T.Mesh(new T.BoxGeometry(0.86, 0.08, 0.86), accentMat);
-      brim.position.y = 0.33; head.add(brim);
-      for (let i = 0; i < 3; i++) {
-        const s = 0.54 - i * 0.15;
-        const tier = new T.Mesh(new T.BoxGeometry(s, 0.22, s), accentMat);
-        tier.position.set(-0.04 * i, 0.47 + i * 0.2, 0);
-        head.add(tier);
+    head.position.y = 1.1;
+    const skull = partMesh((b) => {
+      pushBox(b, 0, 0, 0, 0.8, 0.72, 0.8, skin, skin.clone().offsetHSL(0, 0, 0.04), 0.86);
+      for (const ez of [-0.16, 0.16]) {
+        pushBox(b, 0.405, 0.02, ez, 0.02, 0.21, 0.11, eye, null, 1);
+        pushBox(b, 0.418, 0.08, ez - 0.025, 0.02, 0.06, 0.045, white, null, 1);
       }
-    } else if (ent.classId === "knight") {
-      const helm = new T.Mesh(new T.BoxGeometry(0.72, 0.4, 0.72), accentMat);
-      helm.position.y = 0.16; head.add(helm);
-      const visor = new T.Mesh(new T.BoxGeometry(0.06, 0.08, 0.5), eyeMat);
-      visor.position.set(0.37, 0.06, 0); head.add(visor);
-      const plume = new T.Mesh(new T.BoxGeometry(0.42, 0.12, 0.1), bodyMat);
-      plume.position.set(-0.05, 0.42, 0); head.add(plume);
-    } else if (ent.classId === "ranger") {
-      const hood = new T.Mesh(new T.BoxGeometry(0.72, 0.36, 0.72), accentMat);
-      hood.position.set(-0.04, 0.2, 0); head.add(hood);
-      const back = new T.Mesh(new T.BoxGeometry(0.2, 0.5, 0.6), accentMat);
-      back.position.set(-0.36, -0.05, 0); head.add(back);
-    } else {
-      const hair = new T.Mesh(new T.BoxGeometry(0.7, 0.18, 0.7), legMat);
-      hair.position.set(-0.03, 0.3, 0); head.add(hair);
-    }
-    inner.add(head);
-
-    // Weapon in the right hand / on the back.
+      pushBox(b, 0.405, -0.2, -0.24, 0.02, 0.06, 0.1, skin.clone().offsetHSL(0.98, 0.2, -0.05), null, 1);
+      pushBox(b, 0.405, -0.2, 0.24, 0.02, 0.06, 0.1, skin.clone().offsetHSL(0.98, 0.2, -0.05), null, 1);
+      // Hair / headgear by class.
+      if (ent.classId === "mage") {
+        pushBox(b, 0, 0.4, 0, 1.06, 0.08, 1.06, accent, accent.clone().offsetHSL(0, 0, 0.06));
+        for (let i = 0; i < 3; i++) {
+          const w = 0.66 - i * 0.18;
+          pushBox(b, -0.05 * i, 0.56 + i * 0.2, 0.03 * i, w, 0.22, w, accent, accent.clone().offsetHSL(0, 0, 0.06));
+        }
+        pushBox(b, -0.2, 1.08, 0.08, 0.14, 0.14, 0.14, accent, null);
+      } else if (ent.classId === "knight") {
+        const steel = accent.clone().lerp(new T.Color(0xd4dae2), 0.4);
+        pushBox(b, -0.02, 0.18, 0, 0.88, 0.46, 0.88, steel, steel.clone().offsetHSL(0, 0, 0.06));
+        pushBox(b, 0.43, 0.04, 0, 0.04, 0.06, 0.52, eye, null, 1);
+        pushBox(b, -0.06, 0.5, 0, 0.5, 0.14, 0.12, body, body.clone().offsetHSL(0, 0, 0.08));
+      } else if (ent.classId === "ranger") {
+        pushBox(b, -0.04, 0.24, 0, 0.88, 0.4, 0.88, accent, accent.clone().offsetHSL(0, 0, 0.05));
+        pushBox(b, -0.4, -0.06, 0, 0.12, 0.6, 0.86, accent, null);
+        pushBox(b, -0.3, 0.46, 0, 0.3, 0.14, 0.3, accent, null);
+      } else {
+        pushBox(b, -0.03, 0.38, 0, 0.86, 0.16, 0.86, hair, hair.clone().offsetHSL(0, 0, 0.06));
+        pushBox(b, -0.36, 0.06, 0, 0.14, 0.6, 0.86, hair, null);
+        pushBox(b, 0.36, 0.28, -0.24, 0.12, 0.12, 0.36, hair, null);
+      }
+    });
+    head.add(skull);
+    upper.add(head);
     if (ent.classId === "knight") {
-      const sword = new T.Mesh(new T.BoxGeometry(0.06, 0.7, 0.1), figureMat(0xd8dde3));
-      sword.position.set(0.12, -0.75, 0); armR.add(sword);
-      const shield = new T.Mesh(new T.BoxGeometry(0.08, 0.5, 0.42), accentMat);
-      shield.position.set(0.06, -0.35, -0.08); armL.add(shield);
+      // Floating shoulder pads.
+      const pads = partMesh((b) => {
+        for (const pz of [-0.38, 0.38]) pushBox(b, 0, 0.75, pz, 0.32, 0.14, 0.24, accent, accent.clone().offsetHSL(0, 0, 0.08));
+      });
+      upper.add(pads);
+    }
+    const hands = [];
+    for (const hz of [-0.39, 0.39]) {
+      const hand = new T.Group();
+      hand.position.set(0.04, 0.46, hz);
+      hand.add(partMesh((b) => pushBox(b, 0, 0, 0, 0.17, 0.17, 0.17, skin, null, 0.85)));
+      upper.add(hand);
+      hands.push(hand);
+    }
+    const [handL, handR] = hands;
+    // Weapons ride in the floating hands.
+    const weapon = new T.Group();
+    handR.add(weapon);
+    if (ent.classId === "knight") {
+      weapon.add(partMesh((b) => {
+        const blade = new T.Color(0xdfe4ea);
+        pushBox(b, 0, 0.42, 0, 0.06, 0.66, 0.12, blade, blade, 0.9);
+        pushBox(b, 0, 0.08, 0, 0.08, 0.05, 0.3, new T.Color(0xc9a24a), null, 1);
+      }));
+      handL.add(partMesh((b) => pushBox(b, 0.1, 0.02, -0.04, 0.08, 0.5, 0.42, accent, accent.clone().offsetHSL(0, 0, 0.08))));
     } else if (ent.classId === "mage") {
-      const staff = new T.Mesh(new T.BoxGeometry(0.07, 1.2, 0.07), figureMat(0x7a5230));
-      staff.position.set(0.1, -0.35, 0); armR.add(staff);
-      const orb = new T.Mesh(new T.BoxGeometry(0.16, 0.16, 0.16), new T.MeshBasicMaterial({ color: accent.clone().offsetHSL(0, 0.2, 0.2), toneMapped: false }));
+      weapon.add(partMesh((b) => pushBox(b, 0, 0.3, 0, 0.07, 1.2, 0.07, new T.Color(0x7a5230), null, 0.9)));
+      const orb = new T.Mesh(new T.BoxGeometry(0.17, 0.17, 0.17), new T.MeshBasicMaterial({ color: accent.clone().offsetHSL(0, 0.2, 0.2), toneMapped: false }));
       orb.userData.ownMaterial = true;
-      orb.position.set(0.1, 0.3, 0); armR.add(orb);
+      orb.position.y = 0.96;
+      weapon.add(orb);
     } else if (ent.classId === "ranger") {
-      const bow = new T.Mesh(new T.BoxGeometry(0.06, 0.8, 0.06), figureMat(0x8a5a2c));
-      bow.position.set(-0.24, 0.72, 0.1); bow.rotation.x = 0.5; inner.add(bow);
+      handL.add(partMesh((b) => {
+        const wood = new T.Color(0x8a5a2c);
+        pushBox(b, 0.08, 0, 0, 0.06, 0.44, 0.06, wood, null);
+        pushBox(b, 0.02, 0.3, 0, 0.06, 0.22, 0.06, wood, null);
+        pushBox(b, 0.02, -0.3, 0, 0.06, 0.22, 0.06, wood, null);
+        pushBox(b, -0.03, 0, 0, 0.015, 0.8, 0.015, new T.Color(0xe8e2d0), null, 1);
+      }));
     }
 
-    g.userData.parts = { legL, legR, armL, armR, head, inner, torso };
+    g.userData.parts = { feet, hands, handL, handR, head, inner, upper, torso, weapon };
     return g;
   }
 
@@ -1205,23 +1373,37 @@ import * as THREE from "three";
     const inner = new T.Group();
     g.add(inner);
     const body = new T.Color(ent.body || "#7a5a3c");
-    const mats = [figureMat(body), figureMat(body.clone().multiplyScalar(0.75)), figureMat(new T.Color(0x16131a)), figureMat(new T.Color(ent.accent || "#d8c8b0"))];
-    g.userData.mats = mats;
-    const [bodyMat, darkMat, eyeMat, accMat] = mats;
-    const torso = new T.Mesh(new T.BoxGeometry(0.95, 0.5, 0.52), bodyMat);
-    torso.position.y = 0.62; inner.add(torso);
-    const head = new T.Group(); head.position.set(0.6, 0.82, 0);
-    const skull = new T.Mesh(new T.BoxGeometry(0.46, 0.42, 0.44), bodyMat); head.add(skull);
-    const snout = new T.Mesh(new T.BoxGeometry(0.22, 0.2, 0.26), accMat); snout.position.set(0.3, -0.07, 0); head.add(snout);
-    for (const ez of [-0.13, 0.13]) { const e = new T.Mesh(new T.BoxGeometry(0.04, 0.08, 0.07), eyeMat); e.position.set(0.235, 0.07, ez); head.add(e); }
-    for (const ez of [-0.14, 0.14]) { const ear = new T.Mesh(new T.BoxGeometry(0.1, 0.16, 0.1), darkMat); ear.position.set(-0.08, 0.27, ez); head.add(ear); }
-    inner.add(head);
-    const legs = [];
-    for (const [lx, lz] of [[0.32, -0.17], [0.32, 0.17], [-0.32, -0.17], [-0.32, 0.17]]) {
-      const l = limb(0.16, 0.4, 0.16, darkMat, 0.42); l.position.set(lx, 0.42, lz); inner.add(l); legs.push(l);
+    const dark = body.clone().multiplyScalar(0.72);
+    const acc = new T.Color(ent.accent || "#d8c8b0");
+    const eye = new T.Color(0x16131a), white = new T.Color(0xffffff);
+    const upper = new T.Group();
+    inner.add(upper);
+    upper.add(partMesh((b) => {
+      pushBox(b, 0, 0.56, 0, 0.92, 0.52, 0.62, body, body.clone().offsetHSL(0, 0, 0.06));
+      pushBox(b, -0.52, 0.72, 0, 0.18, 0.16, 0.16, dark, null); // tail
+    }));
+    const head = new T.Group();
+    head.position.set(0.56, 0.86, 0);
+    head.add(partMesh((b) => {
+      pushBox(b, 0, 0, 0, 0.58, 0.54, 0.58, body, body.clone().offsetHSL(0, 0, 0.06));
+      pushBox(b, 0.34, -0.1, 0, 0.18, 0.22, 0.3, acc, null);
+      pushBox(b, 0.44, -0.02, 0, 0.03, 0.07, 0.1, eye, null, 1);
+      for (const ez of [-0.15, 0.15]) {
+        pushBox(b, 0.295, 0.08, ez, 0.02, 0.15, 0.08, eye, null, 1);
+        pushBox(b, 0.305, 0.12, ez - 0.02, 0.02, 0.05, 0.035, white, null, 1);
+        pushBox(b, -0.08, 0.33, ez, 0.12, 0.16, 0.12, dark, null);
+      }
+    }));
+    upper.add(head);
+    const feet = [];
+    for (const [fx, fz] of [[0.3, -0.2], [0.3, 0.2], [-0.3, -0.2], [-0.3, 0.2]]) {
+      const foot = partMesh((b) => pushBox(b, 0, 0, 0, 0.22, 0.16, 0.2, dark, dark.clone().offsetHSL(0, 0, 0.05), 0.8));
+      foot.position.set(fx, 0.08, fz);
+      foot.userData.homeX = fx;
+      inner.add(foot);
+      feet.push(foot);
     }
-    const tail = limb(0.1, 0.36, 0.1, darkMat, 0.78); tail.position.x = -0.5; tail.rotation.z = -0.9; inner.add(tail);
-    g.userData.parts = { legs, head, inner, torso };
+    g.userData.parts = { feet, head, inner, upper };
     return g;
   }
 
@@ -1253,7 +1435,7 @@ import * as THREE from "three";
   function disposeFigure(fig) {
     fig.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
-      if (o.material) o.material.dispose();
+      if (o.material && o.material !== matFigure && o.material !== matGlow) o.material.dispose();
     });
   }
 
@@ -1295,7 +1477,7 @@ import * as THREE from "three";
         if (ent.label) {
           const sp = new T.Sprite(new T.SpriteMaterial({ map: labelTexture(ent.label, ent.labelColor || "#ffffff"), depthWrite: false, transparent: true }));
           sp.scale.set(2.4, 0.45, 1);
-          sp.position.y = ent.kind === "beast" ? 1.45 : ent.kind === "slime" ? 1.25 : 2.0;
+          sp.position.y = ent.kind === "beast" ? 1.5 : ent.kind === "slime" ? 1.25 : ent.classId === "mage" ? 2.55 : 2.1;
           sp.renderOrder = 5;
           fig.add(sp);
           fig.userData.label = sp;
@@ -1312,11 +1494,15 @@ import * as THREE from "three";
           fig.userData.hp = { bg, fill };
         }
         if (ent.self) {
-          // Faint silhouette drawn only where something stands in front of you.
-          const xmat = new T.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.35, depthWrite: false, depthFunc: T.GreaterDepth });
+          // Faint silhouette drawn only where the WORLD stands in front of you. The ghosts draw
+          // (additively, in the opaque queue) before your own figure, so they only depth-test
+          // against the world; your figure then paints over them wherever it is visible. (Drawn
+          // after it, your head hiding your own torso tinted you pale blue all the time.)
+          const xmat = new T.MeshBasicMaterial({ color: 0x2f6a96, blending: T.AdditiveBlending, transparent: false, depthWrite: false, depthFunc: T.GreaterDepth, toneMapped: false });
           const meshes = [];
           fig.traverse((o) => { if (o.isMesh) meshes.push(o); });
           for (const o of meshes) {
+            o.renderOrder = 9;
             const ghost = new T.Mesh(o.geometry, xmat);
             ghost.renderOrder = 8;
             ghost.castShadow = false;
@@ -1339,6 +1525,12 @@ import * as THREE from "three";
       fig.userData.yaw = cur + d * 0.3;
       fig.rotation.y = fig.userData.yaw;
       animateFigure(fig, ent, now);
+      // Labels keep a readable size: smaller up close, larger far away (within limits).
+      if (fig.userData.label) {
+        const d = camera.position.distanceTo(fig.position);
+        const k = Math.max(0.5, Math.min(1.5, d / 13)) / (ent.scale || 1);
+        fig.userData.label.scale.set(2.4 * k, 0.45 * k, 1);
+      }
       if (fig.userData.hp && Number.isFinite(ent.hp) && Number.isFinite(ent.maxHp) && ent.maxHp > 0) {
         const pct = Math.max(0, Math.min(1, ent.hp / ent.maxHp));
         fig.userData.hp.fill.scale.x = 1.06 * Math.max(0.001, pct);
@@ -1365,24 +1557,44 @@ import * as THREE from "three";
       p.inner.position.y = Math.max(0, Math.sin(t * 5 + phase)) * 0.14 * (moving ? 1 : 0.4);
       return;
     }
-    const w = Math.sin(t * 10.5 + phase) * amt;
+    const stride = t * 9.5 + phase;
+    const sw = Math.sin(stride) * amt, cw = Math.cos(stride);
     if (ent.kind === "beast") {
-      p.legs[0].rotation.z = w * 0.7; p.legs[3].rotation.z = w * 0.7;
-      p.legs[1].rotation.z = -w * 0.7; p.legs[2].rotation.z = -w * 0.7;
-      p.inner.position.y = Math.abs(w) * 0.05;
-      p.head.rotation.z = Math.sin(t * 2 + phase) * 0.06;
+      // Trot: diagonal pairs of floating feet step together.
+      p.feet.forEach((f, i) => {
+        const ph = i === 0 || i === 3 ? 1 : -1;
+        f.position.x = f.userData.homeX + sw * 0.16 * ph;
+        f.position.y = 0.08 + Math.max(0, cw * ph) * 0.09 * amt;
+      });
+      p.upper.position.y = Math.abs(cw) * 0.05 * amt;
+      p.head.rotation.z = Math.sin(t * 2 + phase) * 0.05 - amt * 0.08;
       return;
     }
-    // Legs/arms swing around the hip/shoulder z-axis (the figure faces +x).
-    p.legL.rotation.z = w * 0.75;
-    p.legR.rotation.z = -w * 0.75;
-    p.armL.rotation.z = -w * 0.65;
-    p.armR.rotation.z = w * 0.65;
-    if (ent.attacking) p.armR.rotation.z = 1.6;
-    p.inner.position.y = Math.abs(w) * 0.06;
-    const breathe = 1 + Math.sin(t * 2.2 + phase) * 0.015 * (1 - amt);
-    p.torso.scale.set(1, breathe, 1);
-    p.head.position.y = 1.25 + (breathe - 1) * 0.6;
+    // Floating feet stride and lift; hands swing opposite; the body bobs and leans into the run.
+    const [footL, footR] = p.feet;
+    footL.position.x = sw * 0.24;
+    footR.position.x = -sw * 0.24;
+    footL.position.y = 0.075 + Math.max(0, cw) * 0.11 * amt;
+    footR.position.y = 0.075 + Math.max(0, -cw) * 0.11 * amt;
+    const idle = Math.sin(t * 2.1 + phase) * (1 - amt);
+    p.handL.position.x = 0.04 - sw * 0.2;
+    p.handR.position.x = 0.04 + sw * 0.2;
+    p.handL.position.y = 0.46 + Math.abs(sw) * 0.04 + idle * 0.02;
+    p.handR.position.y = 0.46 + Math.abs(sw) * 0.04 + idle * 0.02;
+    p.upper.position.y = Math.abs(cw) * 0.06 * amt + idle * 0.012;
+    p.inner.rotation.z = -0.13 * amt;
+    p.head.rotation.x = Math.sin(t * 0.9 + phase) * 0.04 * (1 - amt);
+    // Attack: the weapon hand thrusts forward and the weapon swings down through it.
+    const atk = fig.userData.atk = (fig.userData.atk || 0) + ((ent.attacking ? 1 : 0) - (fig.userData.atk || 0)) * (ent.attacking ? 0.55 : 0.18);
+    if (atk > 0.01) {
+      p.handR.position.x += atk * 0.42;
+      p.handR.position.y += atk * 0.22;
+      p.weapon.rotation.z = -atk * 1.3;
+      p.upper.rotation.y = -atk * 0.25;
+    } else {
+      p.weapon.rotation.z = 0;
+      p.upper.rotation.y = 0;
+    }
   }
 
   // ── ships ─────────────────────────────────────────────────────────────────────
@@ -1516,7 +1728,55 @@ import * as THREE from "three";
     camera.lookAt(camSmooth.x, lookY, camSmooth.z);
   }
 
+  // ── day/night (open-sky worlds follow the server's world clock) ─────────────────
+  const DEFAULT_SUN = sunDir.clone();
+  const NIGHT_ZENITH = new THREE.Color(0x0a1532), NIGHT_HORIZON = new THREE.Color(0x253a66);
+  const DUSK_HORIZON = new THREE.Color(0xffa86a), DUSK_SUN = new THREE.Color(0xffa258), DAY_SUN = new THREE.Color(0xfff1d6);
+  const MOON = new THREE.Color(0xa9c0ff), DAY_RAYS = new THREE.Color(0xffe2a8), DUSK_RAYS = new THREE.Color(0xff9c55);
+  const HEMI_DAY = new THREE.Color(0xd4ebff), HEMI_NIGHT = new THREE.Color(0x56679c);
+  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  let skyDay = 1, rayFactor = 1;
+  function updateDayCycle(hour) {
+    const u = sky.material.uniforms;
+    if (!themeCfg.cycle || !Number.isFinite(hour)) {
+      sunDir.copy(DEFAULT_SUN);
+      skyDay = 1; rayFactor = 1;
+      return;
+    }
+    const t = ((((hour - 6) % 24) + 24) % 24) / 12;   // 0 sunrise, 0.5 noon, 1 sunset, 2 next sunrise
+    const e = Math.sin(t * Math.PI);                  // sun elevation: > 0 by day
+    skyDay = smooth(-0.28, 0.2, e);
+    const golden = smooth(-0.2, 0.08, e) * (1 - smooth(0.08, 0.5, e));
+    // The sun arcs east -> west through the northern sky (where the default camera looks, so
+    // its god rays are on screen); the moon takes the same arc at night. The light fades to
+    // zero at the swap so shadows never jump.
+    const arc = t <= 1 ? t : t - 1;
+    sunDir.set(Math.cos(arc * Math.PI) * 0.85, 0.08 + Math.abs(e) * 0.6, -0.6).normalize();
+    if (e >= 0) {
+      sun.intensity = themeCfg.sun * smooth(0, 0.18, e);
+      sun.color.copy(DAY_SUN).lerp(DUSK_SUN, golden);
+      u.sunColor.value.copy(sun.color);
+      u.sunStrength.value = 1;
+    } else {
+      sun.intensity = 0.75 * smooth(0, 0.18, -e);
+      sun.color.copy(MOON);
+      u.sunColor.value.copy(MOON).multiplyScalar(0.7);
+      u.sunStrength.value = 0.45;
+    }
+    rayFactor = smooth(0, 0.14, e);
+    hemi.intensity = 0.55 + (themeCfg.hemi - 0.55) * skyDay;
+    hemi.color.copy(HEMI_NIGHT).lerp(HEMI_DAY, skyDay);
+    u.zenith.value.copy(NIGHT_ZENITH).lerp(_c.setHex(themeCfg.zenith), skyDay);
+    u.horizon.value.copy(NIGHT_HORIZON).lerp(_c.setHex(themeCfg.horizon), skyDay).lerp(DUSK_HORIZON, golden * 0.7);
+    u.stars.value = 1 - skyDay;
+    scene.fog.color.copy(u.horizon.value);
+    scene.background.copy(u.horizon.value);
+    torch.intensity = 7 * (1 - skyDay);
+    if (godRaysPass) godRaysPass.material.uniforms.rayColor.value.copy(DAY_RAYS).lerp(DUSK_RAYS, golden);
+  }
+
   function updateSun(ctx) {
+    updateDayCycle(Number(ctx.hour));
     const tx = camSmooth.x, tz = camSmooth.z;
     sun.target.position.set(tx, 0, tz);
     sun.position.set(tx + sunDir.x * 160, sunDir.y * 160, tz + sunDir.z * 160);
@@ -1532,7 +1792,7 @@ import * as THREE from "three";
       const off = Math.max(0, Math.max(-sx, sx - 1, -sy, sy - 1));
       const vis = behind ? 0 : Math.max(0, 1 - off * 1.6);
       u.sunUv.value.set(sx, sy);
-      u.strength.value = themeCfg.rays * vis * 1.35;
+      u.strength.value = themeCfg.rays * vis * 1.35 * rayFactor;
       u.aspect.value = camera.aspect;
     }
   }
@@ -1598,8 +1858,8 @@ import * as THREE from "three";
     updateCamera(ctx);
     cutoutUniforms.uCam.value.copy(camera.position);
     cutoutUniforms.uPlayer.value.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 1.0, ctx.camY);
-    if (torch.intensity > 0) torch.position.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 2.6, ctx.camY);
     updateSun(ctx);
+    if (torch.intensity > 0) torch.position.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 3.6, ctx.camY);
     fadeOccluders(ctx.camX, ctx.camY);
     updateClouds(camSmooth.x, camSmooth.z, now / 1000);
     if (waterGroup) waterGroup.position.y = Math.sin(now / 900) * 0.025;

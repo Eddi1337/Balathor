@@ -8168,6 +8168,7 @@ function render3DFrame() {
     yaw: state.cam3D.yaw,
     pitch: state.cam3D.pitch,
     dist: state.cam3D.dist,
+    hour: Number(state.worldTime?.hour),
     theme: state.worldTheme,
     TILE,
     chunkSize: CHUNK_SIZE,

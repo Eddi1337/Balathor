@@ -873,7 +873,8 @@ test("3D view with post-processing is never a black screen (overworld and a dung
       return sum / (data.length / 4);
     })()`);
     try {
-      for (const [name, x, y, min] of [["hub", 4, 6, 40], ["dungeon", 22000, 22020, 0.5]]) {
+      // (The hub can be at night: moonlit, but far from black.)
+      for (const [name, x, y, min] of [["hub", 4, 6, 15], ["dungeon", 22000, 22020, 0.5]]) {
         await page.eval(`send({ type: "modTeleport", x: ${x}, y: ${y} }); true`);
         await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${x}, state.players.get(state.selfId).y - ${y}) < 2 && Render3D.stats().chunks > 3`, { label: `${name} built`, timeout: 15000 });
         await delay(1500);
@@ -1040,6 +1041,48 @@ test("3D: W walks straight into the screen at any camera angle (not the nearest 
     const want = Math.atan2(Math.cos(yaw), Math.sin(yaw));
     const off = Math.abs(Math.atan2(Math.sin(heading - want), Math.cos(heading - want)));
     assert.ok(off < 0.08, `walked ${(off * 180 / Math.PI).toFixed(1)} degrees off the camera's forward`);
+    await page.eval(`Render3D.setQuality(3, false); true`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
+
+test("3D: your own character is not tinted by its x-ray silhouette when nothing is in front", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    await page.eval(`send({ type: "modTeleport", x: 60, y: 60 }); true`);
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 60, state.players.get(state.selfId).y - 60) < 1`, { label: "open field" });
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); state.cam3D.dist = 6; state.cam3D.pitch = 0.5; true`);
+    await page.waitFor(`is3DActive() && Render3D.stats().entities > 0`, { label: "3D on" });
+    await delay(1500);
+    // Average colour over your character's head and body, with the silhouette on and off.
+    const sample = (xrayOn) => page.eval(`(() => {
+      let xray = null;
+      Render3D._debug().scene.traverse((o) => { if (o.userData && o.userData.xray) xray = o.userData.xray.material; });
+      if (!xray) return null;
+      xray.visible = ${xrayOn};
+      render3DFrame();
+      const self = state.players.get(state.selfId);
+      const a = Render3D.projectToScreen(self.renderX, self.renderY, 1.2), b = Render3D.projectToScreen(self.renderX, self.renderY, 0.4);
+      const src = document.getElementById("game3d");
+      const r = src.getBoundingClientRect();
+      const sx = src.width / r.width, sy = src.height / r.height;
+      const x = Math.round((a.x - r.left) * sx), y0 = Math.round((a.y - r.top) * sy), y1 = Math.round((b.y - r.top) * sy);
+      const c = document.createElement("canvas");
+      c.width = 9; c.height = Math.max(1, y1 - y0);
+      const g = c.getContext("2d");
+      g.drawImage(src, x - 4, y0, 9, c.height, 0, 0, 9, c.height);
+      const { data } = g.getImageData(0, 0, 9, c.height);
+      let rr = 0, gg = 0, bb = 0, n = 0;
+      for (let i = 0; i < data.length; i += 4) { rr += data[i]; gg += data[i + 1]; bb += data[i + 2]; n++; }
+      xray.visible = true;
+      return [rr / n, gg / n, bb / n];
+    })()`);
+    const off = await sample(false);
+    const on = await sample(true);
+    assert.ok(off && on, "found your figure's silhouette");
+    const diff = Math.max(...on.map((v, i) => Math.abs(v - off[i])));
+    assert.ok(diff < 6, `silhouette changes your visible colours by ${diff.toFixed(1)} (on ${on.map(Math.round)} vs off ${off.map(Math.round)})`);
     await page.eval(`Render3D.setQuality(3, false); true`);
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
