@@ -432,7 +432,8 @@ import * as THREE from "three";
       const mesh = new T.Mesh(buffersToGeometry(b), new T.MeshLambertMaterial({ vertexColors: true, emissive: 0x8090a8, emissiveIntensity: 0.45, transparent: true, opacity: 0.94 }));
       mesh.userData.ownMaterial = true;
       mesh.castShadow = false;
-      clouds.push({ mesh, ox: (hash2(i, 1) - 0.5) * 520, oz: (hash2(i, 2) - 0.5) * 520, y: 46 + hash2(i, 3) * 22, speed: 0.6 + hash2(i, 4) * 0.9 });
+      mesh.scale.setScalar(1.3 + hash2(i, 5) * 0.6);
+      clouds.push({ mesh, ox: (hash2(i, 1) - 0.5) * 520, oz: (hash2(i, 2) - 0.5) * 520, y: 26 + hash2(i, 3) * 14, speed: 0.6 + hash2(i, 4) * 0.9 });
       cloudGroup.add(mesh);
     }
   }
@@ -580,8 +581,8 @@ import * as THREE from "three";
 
   // ── per-theme atmosphere ────────────────────────────────────────────────────
   const THEMES = {
-    fantasy:  { zenith: 0x3b8ee8, horizon: 0xd2ecff, ground: 0x5aae3e, fog: [46, 102], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
-    nautical: { zenith: 0x2f86d8, horizon: 0xd6f0ff, ground: 0x2a7fb0, fog: [48, 104], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
+    fantasy:  { zenith: 0x2f86e6, horizon: 0xb4dbf8, ground: 0x5aae3e, fog: [58, 108], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
+    nautical: { zenith: 0x2a80d8, horizon: 0xb8e0fa, ground: 0x2a7fb0, fog: [58, 110], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
     alien:    { zenith: 0x2a1446, horizon: 0x8a4fb0, ground: 0x2b3a2e, fog: [36, 96], sun: 1.6, hemi: 0.7, rays: 0.7, stars: 0.6, clouds: false },
     "sci-fi": { zenith: 0x03040a, horizon: 0x162034, ground: 0x10161f, fog: [36, 96], sun: 1.0, hemi: 0.65, rays: 0, stars: 1.0, clouds: false, torch: 12 },
     dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [22, 70], sun: 0.6, hemi: 0.85, rays: 0, stars: 0, clouds: false, torch: 20 }

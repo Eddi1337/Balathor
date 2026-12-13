@@ -1042,7 +1042,7 @@ const state = {
   input: { up: false, down: false, left: false, right: false, engage: false, fire: false, repair: false, weaponMode: "laser" },
   inputSeq: 0,
   // 3D view: mouse-look orbit camera + camera-relative WASD intent.
-  cam3D: { yaw: Math.PI, pitch: 0.42, dist: 11 },
+  cam3D: { yaw: Math.PI, pitch: 0.3, dist: 9 },
   move3D: { up: false, down: false, left: false, right: false },
   pointerLocked: false,
   camera: { x: 0, y: 0, rotation: 0 },
