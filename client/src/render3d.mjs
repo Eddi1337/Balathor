@@ -1493,6 +1493,34 @@ import * as THREE from "three";
     return g;
   }
 
+  // Soft round shadow under a figure, for the qualities without real shadows (phones): without
+  // it characters seem to float.
+  let blobMat = null, blobGeo = null;
+  function makeBlobShadow() {
+    if (!blobMat) {
+      const c = document.createElement("canvas");
+      c.width = c.height = 64;
+      const g = c.getContext("2d");
+      const grad = g.createRadialGradient(32, 32, 4, 32, 32, 31);
+      grad.addColorStop(0, "rgba(0,0,0,0.62)");
+      grad.addColorStop(0.6, "rgba(0,0,0,0.42)");
+      grad.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 64, 64);
+      const tex = new T.CanvasTexture(c);
+      blobMat = new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
+      blobGeo = new T.PlaneGeometry(1, 1);
+      blobGeo.rotateX(-Math.PI / 2);
+    }
+    const m = new T.Mesh(blobGeo, blobMat);
+    m.position.y = 0.03;
+    m.scale.set(1.1, 1, 1.1);
+    m.renderOrder = 2;
+    m.castShadow = false;
+    m.userData.blob = true;
+    return m;
+  }
+
   function makeFigure(ent) {
     if (ent.kind === "slime") return makeSlime(ent);
     if (ent.kind === "beast") return makeBeast(ent);
@@ -1503,6 +1531,7 @@ import * as THREE from "three";
   // Every figure owns its geometries and materials (label textures are cached and shared).
   function disposeFigure(fig) {
     fig.traverse((o) => {
+      if (o.userData.blob) return; // shared geometry + material
       if (o.geometry) o.geometry.dispose();
       if (o.material && o.material !== matFigure && o.material !== matGlow) o.material.dispose();
     });
@@ -1542,6 +1571,10 @@ import * as THREE from "three";
         fig.userData.classId = ent.classId;
         fig.userData.body = ent.body;
         fig.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+        const blob = makeBlobShadow();
+        blob.scale.setScalar(ent.kind === "beast" ? 2.1 : ent.kind === "bird" ? 1.0 : 1.75);
+        fig.add(blob);
+        fig.userData.blobMesh = blob;
         fig.scale.setScalar(ent.scale || 1);
         if (ent.label) {
           const sp = new T.Sprite(new T.SpriteMaterial({ map: labelTexture(ent.label, ent.labelColor || "#ffffff"), depthWrite: false, transparent: true }));
@@ -1571,7 +1604,7 @@ import * as THREE from "three";
           // after it, your head hiding your own torso tinted you pale blue all the time.)
           const xmat = new T.MeshBasicMaterial({ color: 0x2f6a96, blending: T.AdditiveBlending, transparent: false, depthWrite: false, depthFunc: T.GreaterDepth, toneMapped: false });
           const meshes = [];
-          fig.traverse((o) => { if (o.isMesh) meshes.push(o); });
+          fig.traverse((o) => { if (o.isMesh && !o.userData.blob) meshes.push(o); });
           for (const o of meshes) {
             o.renderOrder = 9;
             const ghost = new T.Mesh(o.geometry, xmat);
@@ -1612,10 +1645,11 @@ import * as THREE from "three";
         fig.userData.hp.bg.visible = show;
         fig.userData.hp.fill.visible = show;
       }
+      if (fig.userData.blobMesh) fig.userData.blobMesh.visible = !sun.castShadow && camD < 40;
       const shadowNow = camD < 32;
       if (fig.userData.castsShadow !== shadowNow) {
         fig.userData.castsShadow = shadowNow;
-        fig.traverse((o) => { if (o.isMesh && o.material !== fig.userData.xray?.material) o.castShadow = shadowNow; });
+        fig.traverse((o) => { if (o.isMesh && !o.userData.blob && o.material !== fig.userData.xray?.material) o.castShadow = shadowNow; });
       }
       if (fig.userData.hp && Number.isFinite(ent.hp) && Number.isFinite(ent.maxHp) && ent.maxHp > 0) {
         const pct = Math.max(0.001, Math.min(1, ent.hp / ent.maxHp));
@@ -1959,7 +1993,7 @@ import * as THREE from "three";
     // Characters first: clicking someone's head should mean them, not the ground behind them.
     const hits = _ray.intersectObjects(entityGroup.children, true);
     for (const hit of hits) {
-      if (!hit.object.isMesh || hit.object.material?.depthFunc === T.GreaterDepth) continue;
+      if (!hit.object.isMesh || hit.object.userData.blob || hit.object.material?.depthFunc === T.GreaterDepth) continue;
       let fig = hit.object;
       while (fig.parent && fig.parent !== entityGroup) fig = fig.parent;
       if (fig.parent === entityGroup && !fig.userData.isSelf) return { x: fig.position.x, y: fig.position.z, entity: fig.userData.entityId || true };
