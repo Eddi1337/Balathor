@@ -721,3 +721,33 @@ test("buy a home through the UI: E at the sign, Buy, and chat confirms it; E wit
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("phone Attack button aims at the nearest monster, even when the character faces away", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    const { createRequire } = await import("node:module");
+    const world = createRequire(import.meta.url)("../../server/src/world.js");
+    const camp = world.ENEMY_CAMPS.filter((c) => !c.boss).sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y))[0];
+    await page.eval(`send({ type: "modTeleport", x: ${camp.x + 5}, y: ${camp.y + 5} }); true`);
+    await page.waitFor(`[...state.mobs.values()].some((m) => m.hp > 0 && Math.hypot(m.x - state.players.get(state.selfId).x, m.y - state.players.get(state.selfId).y) < 12)`, { label: "a monster in bow range", timeout: 6000 });
+    // Face directly away from it.
+    const away = await page.eval(`(() => {
+      const p = state.players.get(state.selfId);
+      const m = [...state.mobs.values()].filter((m) => m.hp > 0).sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y))[0];
+      p.facing = Math.atan2(p.y - m.y, p.x - m.x);
+      return p.facing;
+    })()`);
+    await page.eval(`window.__attacks = []; const __o = send; send = (m) => { if (m && m.type === "attack") window.__attacks.push(m); return __o(m); }; true`);
+    const btn = await page.eval(`(() => { const r = mobilePrimaryAction.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, action: mobilePrimaryAction.dataset.action }; })()`);
+    assert.equal(btn.action, "attack", "the primary button is Attack out here");
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: btn.x, y: btn.y }] });
+    await delay(60);
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitFor(`window.__attacks.length > 0`, { label: "attack sent", timeout: 2000 });
+    const attack = await page.eval(`window.__attacks[0]`);
+    assert.ok(Number.isFinite(attack.targetX) && Number.isFinite(attack.targetY), `aimed at a target (${JSON.stringify(attack)})`);
+    const facingDelta = Math.abs(Math.atan2(Math.sin(attack.facing - away), Math.cos(attack.facing - away)));
+    assert.ok(facingDelta > Math.PI / 2, `turned toward the monster (facing changed by ${facingDelta.toFixed(2)} rad)`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});

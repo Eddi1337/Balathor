@@ -411,7 +411,12 @@
         return;
       }
       if (action === "attack" && !playerAttackBlockedBySafeZone()) {
-        sendAttack();
+        // A phone has no pointer to aim with: aim at the nearest monster in reach. Without this the
+        // shot went wherever the character happened to face, so standing next to a goblin you
+        // were not facing, Attack never hit.
+        const aim = typeof nearestMobInAttackReach === "function" ? nearestMobInAttackReach() : null;
+        if (aim) sendAttack(aim.x, aim.y);
+        else sendAttack();
       }
     }
 

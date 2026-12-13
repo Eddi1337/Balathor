@@ -7457,6 +7457,29 @@ function clearWorldState() {
   setWorldTheme("fantasy");
 }
 
+// How far auto-aim (phone Attack button) looks for a monster, by class; matches CLASS_LOADOUTS
+// ranges on the server, with a little slack for melee so the knight turns to face it.
+const AUTO_AIM_RANGE = { ranger: 15, mage: 29, knight: 3 };
+
+function nearestMobInAttackReach() {
+  const self = state.players.get(state.selfId);
+  if (!self) return null;
+  const range = AUTO_AIM_RANGE[self.classId] || 12;
+  let best = null;
+  let bestD = range;
+  for (const mob of state.mobs.values()) {
+    if (!(mob.hp > 0)) continue;
+    const mx = Number.isFinite(mob.renderX) ? mob.renderX : mob.x;
+    const my = Number.isFinite(mob.renderY) ? mob.renderY : mob.y;
+    const d = Math.hypot(mx - self.x, my - self.y);
+    if (d <= bestD) {
+      bestD = d;
+      best = { x: mx, y: my };
+    }
+  }
+  return best;
+}
+
 function sendAttack() {
   cancelBenchSitClient();
   const self = state.players.get(state.selfId);
