@@ -1496,7 +1496,9 @@ import * as THREE from "three";
   function updateCamera(ctx) {
     const tx = ctx.camX, tz = ctx.camY;
     const ground = heightAt(tx, tz);
-    if (!camSmooth.init) { camSmooth.x = tx; camSmooth.y = ground; camSmooth.z = tz; camSmooth.init = true; }
+    // Snap instead of easing after a teleport: easing flew the camera across thousands of tiles
+    // of unloaded fog, a white screen for several frames on a slow GPU.
+    if (!camSmooth.init || Math.hypot(tx - camSmooth.x, tz - camSmooth.z) > 24) { camSmooth.x = tx; camSmooth.y = ground; camSmooth.z = tz; camSmooth.init = true; }
     camSmooth.x += (tx - camSmooth.x) * 0.35;
     camSmooth.z += (tz - camSmooth.z) * 0.35;
     camSmooth.y += (ground - camSmooth.y) * 0.12;

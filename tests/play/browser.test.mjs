@@ -846,6 +846,10 @@ test("3D view: renders, D moves right on screen, a click reaches the world, and 
     // Teleporting in 3D keeps working (the server is not swamped by the wider view).
     await page.eval(`send({ type: "modTeleport", x: 28, y: -140 }); true`);
     await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 28, state.players.get(state.selfId).y + 140) < 2`, { label: "teleported in 3D", timeout: 8000 });
+    // The camera jumps with you on the very next frame (it used to ease across the whole map).
+    await page.eval(`render3DFrame(); true`);
+    const cam = await page.eval(`(() => { const c = Render3D._debug().camera.position; return { x: c.x, z: c.z }; })()`);
+    assert.ok(Math.hypot(cam.x - 28, cam.z + 140) < 20, `camera follows the teleport at once (${cam.x.toFixed(0)}, ${cam.z.toFixed(0)})`);
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
