@@ -75,6 +75,8 @@ function loadWiredMobileJoystick() {
     },
     state,
     cancelBenchSitClient() {},
+    is3DActive() { return false; },
+    update3DMovement() {},
     clearMovementInput() {
       Object.assign(state.input, { up: false, down: false, left: false, right: false, engage: false, fire: false, repair: false });
       inputSnapshots.push({ ...state.input });
