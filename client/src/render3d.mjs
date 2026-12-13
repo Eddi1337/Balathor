@@ -1286,6 +1286,8 @@ import * as THREE from "three";
         if (fig) { entityGroup.remove(fig); disposeFigure(fig); }
         fig = makeFigure(ent);
         fig.userData.kind = ent.kind;
+        fig.userData.isSelf = Boolean(ent.self);
+        fig.userData.entityId = ent.id;
         fig.userData.classId = ent.classId;
         fig.userData.body = ent.body;
         fig.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
@@ -1544,6 +1546,14 @@ import * as THREE from "three";
     if (!r.width || !r.height) return null;
     _ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
     _ray.setFromCamera(_ndc, camera);
+    // Characters first: clicking someone's head should mean them, not the ground behind them.
+    const hits = _ray.intersectObjects(entityGroup.children, true);
+    for (const hit of hits) {
+      if (!hit.object.isMesh || hit.object.material?.depthFunc === T.GreaterDepth) continue;
+      let fig = hit.object;
+      while (fig.parent && fig.parent !== entityGroup) fig = fig.parent;
+      if (fig.parent === entityGroup && !fig.userData.isSelf) return { x: fig.position.x, y: fig.position.z, entity: fig.userData.entityId || true };
+    }
     const o = _ray.ray.origin, d = _ray.ray.direction;
     if (d.y > -1e-4) return null;
     // Intersect the ground plane, then refine twice against the terrain height there.

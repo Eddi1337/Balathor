@@ -993,3 +993,27 @@ test("monkey in 3D: random keys, clicks, camera drags, zoom, 2D/3D toggles and t
     if (server?.errors) assert.deepEqual([...new Set(server.errors())], [], "no server errors");
   }, { desktop: true });
 });
+
+test("3D: clicking an NPC's head talks to them (the pick hits characters before the ground)", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    const rin = await page.eval(`(() => { const n = [...state.npcs.values()].find((n) => /Guide Rin/.test(n.name || "")); return n ? { x: n.x, y: n.y } : null; })()`);
+    assert.ok(rin, "Guide Rin is nearby");
+    await page.eval(`send({ type: "modTeleport", x: ${rin.x}, y: ${rin.y + 2.5} }); true`);
+    await delay(1200);
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); true`);
+    await page.waitFor(`is3DActive() && Render3D.stats().entities > 0`, { label: "3D on" });
+    await delay(1500);
+    // Click on Rin's head (1.3 up): the ground behind it on screen is several tiles further away.
+    const p = await page.eval(`(() => { const n = [...state.npcs.values()].find((n) => /Guide Rin/.test(n.name || "")); return Render3D.projectToScreen(n.renderX ?? n.x, n.renderY ?? n.y, 1.3); })()`);
+    const picked = await page.eval(`Render3D.screenToWorld(${p.x}, ${p.y})`);
+    const now = await page.eval(`(() => { const n = [...state.npcs.values()].find((n) => /Guide Rin/.test(n.name || "")); return { x: n.renderX ?? n.x, y: n.renderY ?? n.y }; })()`);
+    assert.ok(picked && Math.hypot(picked.x - now.x, picked.y - now.y) < 0.6, `the click lands on Rin (${JSON.stringify(picked)} vs ${JSON.stringify(now)})`);
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x: p.x, y: p.y, button: "left", buttons: 1, clickCount: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p.x, y: p.y, button: "left", buttons: 0, clickCount: 1 });
+    await page.waitFor(`Boolean(state.npcContext) || Boolean(state.questOffer) || !document.getElementById("npcContextMenu").classList.contains("hidden")`, { label: "Rin responds to the click", timeout: 4000 });
+    await page.eval(`Render3D.setQuality(3, false); true`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
