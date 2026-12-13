@@ -7910,6 +7910,19 @@ function set3DMode(on, persist = true) {
 // Translate camera-relative WASD intent (state.move3D) into the server's world-axis
 // input booleans by rotating it through the mouse-look yaw, then send on change.
 function update3DMovement() {
+  // At a ship station (boat helm, sails, guns...) the keys mean throttle / rudder / trim, not
+  // directions: pass them through untouched instead of rotating them by the camera.
+  const selfNow = state.players.get(state.selfId);
+  const role = selfShipStationRole();
+  const nauticalHelm = selfNow?.ship?.boarded && isNauticalHull(selfNow.ship.hullClass);
+  if (role && (nauticalHelm || role !== "pilot")) {
+    const m = state.move3D;
+    if (m.up !== state.input.up || m.down !== state.input.down || m.left !== state.input.left || m.right !== state.input.right) {
+      state.input.up = m.up; state.input.down = m.down; state.input.left = m.left; state.input.right = m.right;
+      sendInput();
+    }
+    return;
+  }
   const yaw = state.cam3D.yaw;
   const fwd = (state.move3D.up ? 1 : 0) - (state.move3D.down ? 1 : 0);
   const strafe = (state.move3D.right ? 1 : 0) - (state.move3D.left ? 1 : 0);

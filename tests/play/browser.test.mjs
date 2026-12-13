@@ -920,3 +920,35 @@ test("phone in 3D: the joystick walks the character (camera-relative)", { skip }
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("3D at a boat's helm: W still casts off and sails whichever way the camera looks", { skip }, async () => {
+  const { createRequire } = await import("node:module");
+  const oceanus = createRequire(import.meta.url)("../../server/src/worlds/oceanusWorld.js");
+  const port = oceanus.oceanusPortById("starter_isle_dock");
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    const ship = async () => JSON.parse(await page.eval(`JSON.stringify(state.players.get(state.selfId)?.ship || null)`));
+    const role = () => page.eval(`state.players.get(state.selfId)?.ship?.stationRole || null`);
+    await page.eval(`send({ type: "modTeleport", x: ${port.terminalX}, y: ${port.terminalY + 1.5} }); true`);
+    await delay(1500);
+    await page.holdKey("e", 120, "KeyE");
+    await page.waitFor(`state.shipTerminal?.open && document.querySelector('[data-ship-terminal-action="board"]')`, { label: "pier terminal open" });
+    await page.eval(`document.querySelector('[data-ship-terminal-action="board"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true })); true`);
+    await page.waitFor(`state.players.get(state.selfId)?.ship?.boarded === true`, { label: "boarded", timeout: 6000 });
+    const moored = await ship();
+    for (let dx = -8; dx <= 8 && (await role()) !== "pilot"; dx += 0.5) {
+      await page.eval(`send({ type: "interact", x: ${moored.worldX + dx}, y: ${moored.worldY} }); true`);
+      await delay(150);
+      const r = await role();
+      if (r && r !== "pilot") { await page.eval(`send({ type: "interact" }); true`); await delay(150); }
+    }
+    assert.equal(await role(), "pilot", "took the helm");
+    await page.eval(`set3DMode(true); state.cam3D.yaw = 0.4; true`); // camera turned well away from north
+    await page.holdKey("w", 3500, "KeyW");
+    const sailing = await ship();
+    assert.equal(sailing.moored, false, "W cast off");
+    assert.ok(Math.hypot(sailing.worldX - moored.worldX, sailing.worldY - moored.worldY) > 2, "the boat sails");
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});
