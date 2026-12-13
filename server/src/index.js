@@ -6072,6 +6072,10 @@ function simulate() {
     } else {
       let dx = Number(input.right) - Number(input.left);
       let dy = Number(input.down) - Number(input.up);
+      if (input.move && (dx !== 0 || dy !== 0)) {
+        dx = input.move.x;
+        dy = input.move.y;
+      }
       const length = Math.hypot(dx, dy);
       const zeroGFeature = getWorldThemeAt(client.player.x, client.player.y) === "sci-fi"
         ? sciFiStationFeatureAt(Math.round(client.player.x), Math.round(client.player.y))
@@ -16429,8 +16433,20 @@ function normalizeInput(keys) {
     weaponMode: keys.weaponMode === "missile" ? "missile" : "laser",
     // World-space aim point for slow-traverse ship cannons (mouse tracking).
     aimX: Number.isFinite(Number(keys.aimX)) ? clampNumber(Number(keys.aimX), -SHIP_COORD_LIMIT, SHIP_COORD_LIMIT, 0) : null,
-    aimY: Number.isFinite(Number(keys.aimY)) ? clampNumber(Number(keys.aimY), -SHIP_COORD_LIMIT, SHIP_COORD_LIMIT, 0) : null
+    aimY: Number.isFinite(Number(keys.aimY)) ? clampNumber(Number(keys.aimY), -SHIP_COORD_LIMIT, SHIP_COORD_LIMIT, 0) : null,
+    // Optional analog walking direction (the 3D view's camera-relative WASD / joystick). Only
+    // used on foot while a direction key is held; the four booleans stay the source of truth
+    // for everything else (ships, caravans, old clients).
+    move: normalizeMoveVector(keys.moveX, keys.moveY)
   };
+}
+
+function normalizeMoveVector(rawX, rawY) {
+  const x = Number(rawX), y = Number(rawY);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const len = Math.hypot(x, y);
+  if (len < 0.2 || len > 4) return null;
+  return { x: x / len, y: y / len };
 }
 
 function normalizeView(view, player = null) {

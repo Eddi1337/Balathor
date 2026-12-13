@@ -1017,3 +1017,30 @@ test("3D: clicking an NPC's head talks to them (the pick hits characters before 
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("3D: W walks straight into the screen at any camera angle (not the nearest of 8 directions)", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    await page.eval(`send({ type: "modTeleport", x: 60, y: 60 }); true`);
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 60, state.players.get(state.selfId).y - 60) < 1`, { label: "open field" });
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); true`);
+    await page.waitFor(`is3DActive()`, { label: "3D on" });
+    // yaw 2.8 rad: camera forward is (sin 2.8, cos 2.8) on the map, about 20 degrees off north.
+    const yaw = 2.8;
+    await page.eval(`state.cam3D.yaw = ${yaw}; true`);
+    await delay(300);
+    const start = await page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x, y: p.y }; })()`);
+    await page.holdKey("w", 1400, "KeyW");
+    await delay(400);
+    const end = await page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x, y: p.y }; })()`);
+    const walked = Math.hypot(end.x - start.x, end.y - start.y);
+    assert.ok(walked > 2, `walked (${walked.toFixed(2)})`);
+    const heading = Math.atan2(end.y - start.y, end.x - start.x);
+    const want = Math.atan2(Math.cos(yaw), Math.sin(yaw));
+    const off = Math.abs(Math.atan2(Math.sin(heading - want), Math.cos(heading - want)));
+    assert.ok(off < 0.08, `walked ${(off * 180 / Math.PI).toFixed(1)} degrees off the camera's forward`);
+    await page.eval(`Render3D.setQuality(3, false); true`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});

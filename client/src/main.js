@@ -3423,8 +3423,7 @@ function predictLocalPlayer(player, dt) {
     return true;
   }
 
-  let dx = Number(state.input.right) - Number(state.input.left);
-  let dy = Number(state.input.down) - Number(state.input.up);
+  let { dx, dy } = footInputDirection();
   const length = Math.hypot(dx, dy);
   const inZeroG = Boolean(sciFiFeatureAtClient(Math.round(player.renderX), Math.round(player.renderY), "station-plaza"));
 
@@ -5254,7 +5253,11 @@ function clearMovementInput() {
     state.move3D.down = false;
     state.move3D.left = false;
     state.move3D.right = false;
+    state.move3D.axisF = null;
+    state.move3D.axisS = null;
   }
+  delete state.input.moveX;
+  delete state.input.moveY;
   sendInput();
 }
 
@@ -7149,6 +7152,10 @@ function wireMobileControls() {
       state.move3D.down = Boolean(dirs.down);
       state.move3D.left = Boolean(dirs.left);
       state.move3D.right = Boolean(dirs.right);
+      // Analog: push the knob a little and you walk exactly that way.
+      const active = dirs.up || dirs.down || dirs.left || dirs.right;
+      state.move3D.axisF = active ? -knobY / MAX_DIST : null;
+      state.move3D.axisS = active ? knobX / MAX_DIST : null;
       update3DMovement();
       drawJoystick();
       return;
@@ -7894,6 +7901,9 @@ function set3DMode(on, persist = true) {
     // Leaving 3D: drop look-lock and any camera-relative movement intent so the
     // 2D view doesn't inherit a stuck key, then clear the world input.
     state.move3D.up = state.move3D.down = state.move3D.left = state.move3D.right = false;
+    state.move3D.axisF = state.move3D.axisS = null;
+    delete state.input.moveX;
+    delete state.input.moveY;
     if (state.joined) clearMovementInput();
   }
   if (canvas3d) {
@@ -7917,32 +7927,62 @@ function update3DMovement() {
   const nauticalHelm = selfNow?.ship?.boarded && isNauticalHull(selfNow.ship.hullClass);
   if (role && (nauticalHelm || role !== "pilot")) {
     const m = state.move3D;
-    if (m.up !== state.input.up || m.down !== state.input.down || m.left !== state.input.left || m.right !== state.input.right) {
+    const hadAnalog = "moveX" in state.input;
+    delete state.input.moveX;
+    delete state.input.moveY;
+    if (hadAnalog || m.up !== state.input.up || m.down !== state.input.down || m.left !== state.input.left || m.right !== state.input.right) {
       state.input.up = m.up; state.input.down = m.down; state.input.left = m.left; state.input.right = m.right;
       sendInput();
     }
     return;
   }
   const yaw = state.cam3D.yaw;
-  const fwd = (state.move3D.up ? 1 : 0) - (state.move3D.down ? 1 : 0);
-  const strafe = (state.move3D.right ? 1 : 0) - (state.move3D.left ? 1 : 0);
+  const m = state.move3D;
+  // The joystick gives analog axes; keys give -1/0/1.
+  const fwd = Number.isFinite(m.axisF) ? m.axisF : (m.up ? 1 : 0) - (m.down ? 1 : 0);
+  const strafe = Number.isFinite(m.axisS) ? m.axisS : (m.right ? 1 : 0) - (m.left ? 1 : 0);
   // Camera forward on the ground plane is (sin yaw, cos yaw) in (worldX, worldY); screen-right
   // is (-cos yaw, sin yaw). (It used to be +cos/-sin, which swapped A and D.)
-  const vx = Math.sin(yaw) * fwd - Math.cos(yaw) * strafe;
-  const vy = Math.cos(yaw) * fwd + Math.sin(yaw) * strafe;
+  let vx = Math.sin(yaw) * fwd - Math.cos(yaw) * strafe;
+  let vy = Math.cos(yaw) * fwd + Math.sin(yaw) * strafe;
+  const len = Math.hypot(vx, vy);
+  let moveX, moveY;
+  if (len > 0.2) {
+    // Exact direction for the server (on foot it walks this way, not the nearest of 8), quantised
+    // to 64 headings so orbiting the camera while walking doesn't flood the socket.
+    const a = Math.round(Math.atan2(vy, vx) / (Math.PI / 32)) * (Math.PI / 32);
+    moveX = Math.round(Math.cos(a) * 1000) / 1000;
+    moveY = Math.round(Math.sin(a) * 1000) / 1000;
+    vx /= len; vy /= len;
+  }
   const up = vy < -0.38;
   const down = vy > 0.38;
   const left = vx < -0.38;
   const right = vx > 0.38;
+  const any = up || down || left || right;
   if (
     up !== state.input.up || down !== state.input.down ||
-    left !== state.input.left || right !== state.input.right
+    left !== state.input.left || right !== state.input.right ||
+    (any ? (moveX !== state.input.moveX || moveY !== state.input.moveY) : "moveX" in state.input)
   ) {
-    if ((up || down || left || right)) cancelBenchSitClient();
+    if (any) cancelBenchSitClient();
     state.input.up = up; state.input.down = down;
     state.input.left = left; state.input.right = right;
+    if (any) { state.input.moveX = moveX; state.input.moveY = moveY; }
+    else { delete state.input.moveX; delete state.input.moveY; }
     sendInput();
   }
+}
+
+// The exact walking direction the server will use for the current input (see update3DMovement).
+function footInputDirection() {
+  let dx = Number(state.input.right) - Number(state.input.left);
+  let dy = Number(state.input.down) - Number(state.input.up);
+  if ((dx !== 0 || dy !== 0) && Number.isFinite(state.input.moveX) && Number.isFinite(state.input.moveY)) {
+    dx = state.input.moveX;
+    dy = state.input.moveY;
+  }
+  return { dx, dy };
 }
 
 // 3D controls: drag with the right (or left) mouse button / one finger to orbit the camera,

@@ -71,6 +71,29 @@ test("diagonal movement is not faster than straight movement", async () => {
   });
 });
 
+test("an analog walking direction (3D view) is followed exactly, and only while a key is held", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).login("testmod", "test-mod-password");
+    // 30 degrees below east: the keys alone would walk due east or diagonally (0 or 45 degrees).
+    const angle = Math.PI / 6;
+    await bot.modTeleport(60, 60);
+    const start = { ...bot.pos };
+    await bot.walk({ right: true, moveX: Math.cos(angle), moveY: Math.sin(angle) }, 1000);
+    const heading = Math.atan2(bot.pos.y - start.y, bot.pos.x - start.x);
+    assert.ok(Math.hypot(bot.pos.x - start.x, bot.pos.y - start.y) > 2, "walked");
+    assert.ok(Math.abs(heading - angle) < 0.09, `walked at ${(heading * 180 / Math.PI).toFixed(1)} deg, wanted 30`);
+    // A move vector with no key held does nothing (it is a direction, not a key).
+    await bot.modTeleport(60, 60);
+    const idle = await bot.walk({ moveX: 1, moveY: 0 }, 600);
+    assert.ok(idle < 0.2, `no key held: stood still (moved ${idle.toFixed(2)})`);
+    // Junk vectors are ignored and the keys still work.
+    await bot.modTeleport(60, 60);
+    const junk = await bot.walk({ down: true, moveX: "x", moveY: 1e9 }, 600);
+    assert.ok(junk > 1, "junk move vector ignored, keys still walk");
+    bot.close();
+  });
+});
+
 test("players cannot walk through solid walls", async () => {
   await withServer(async (server) => {
     const mod = await new GameBot(server.url).login("testmod", "test-mod-password");
