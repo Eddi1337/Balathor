@@ -7141,8 +7141,19 @@ function wireMobileControls() {
       up: knobY / MAX_DIST < -DEAD_ZONE,
       down: knobY / MAX_DIST > DEAD_ZONE
     };
-    Object.assign(state.input, dirs);
     if (dirs.left || dirs.right || dirs.up || dirs.down) cancelBenchSitClient();
+    if (is3DActive()) {
+      // In 3D the joystick is camera-relative like WASD. Writing state.input directly did nothing:
+      // every 3D frame rebuilds the input from move3D and sent a stop straight away.
+      state.move3D.up = Boolean(dirs.up);
+      state.move3D.down = Boolean(dirs.down);
+      state.move3D.left = Boolean(dirs.left);
+      state.move3D.right = Boolean(dirs.right);
+      update3DMovement();
+      drawJoystick();
+      return;
+    }
+    Object.assign(state.input, dirs);
     sendInput();
     drawJoystick();
   }

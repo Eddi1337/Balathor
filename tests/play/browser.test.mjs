@@ -892,3 +892,31 @@ test("3D view with post-processing is never a black screen (overworld and a dung
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("phone in 3D: the joystick walks the character (camera-relative)", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await page.goto(await page.eval("location.href"));
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    await page.eval(`send({ type: "modTeleport", x: 4, y: 6 }); true`);
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 4, state.players.get(state.selfId).y - 6) < 1`, { label: "on open ground" });
+    await page.eval(`set3DMode(true); true`);
+    await page.waitFor(`is3DActive() && Render3D.stats().chunks > 2`, { label: "3D on", timeout: 20000 });
+    const start = await selfPos(page);
+    const rect = await page.eval(`(() => { const el = document.querySelector("#mobileJoystickCanvas, #mobileControls canvas, .joystick, #joystick"); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width }; })()`);
+    assert.ok(rect, "joystick is on screen");
+    const point = (x, y) => [{ x, y, id: 1, radiusX: 4, radiusY: 4, force: 1 }];
+    await page.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(rect.x, rect.y) });
+    for (let i = 1; i <= 6; i += 1) {
+      await page.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(rect.x + (rect.w * 0.4 * i) / 6, rect.y) });
+      await delay(30);
+    }
+    // Default camera looks north, so pushing right walks east (+x).
+    await page.waitFor(`state.players.get(state.selfId).x > ${start.x + 0.8}`, { label: "joystick right walks right in 3D", timeout: 6000 });
+    await page.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await delay(200);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  });
+});
