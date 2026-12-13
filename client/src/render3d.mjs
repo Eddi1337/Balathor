@@ -693,7 +693,7 @@ import * as THREE from "three";
   // their 2D palettes.
   const CW = {
     grassA: new THREE.Color("#86cc45"), grassB: new THREE.Color("#4fae3f"),
-    darkA: new THREE.Color("#45a246"), darkB: new THREE.Color("#2f8446"),
+    darkA: new THREE.Color("#66b845"), darkB: new THREE.Color("#459c45"),
     sandA: new THREE.Color("#f1dc9f"), sandB: new THREE.Color("#e2c47e"),
     pathA: new THREE.Color("#d8b27a"), pathB: new THREE.Color("#c19a62"),
     snow: new THREE.Color("#f4f9fc"), stone: new THREE.Color("#a7adb2"),
@@ -1079,8 +1079,17 @@ import * as THREE from "three";
     "harbour-lighthouse": { wall: "#eee8da", roof: "#c0392b", trim: "#c0392b", h: 6.4, lighthouse: true }
   };
 
+  // Cube World villages: bright roofs that vary from house to house, pale plaster walls on a
+  // stone footing, shuttered windows.
+  const CW_ROOFS = ["#d9553b", "#3f7fc4", "#2f9e8a", "#e0873a", "#8a5bc4", "#4f9e46", "#c4463f"];
+  const CW_VARIED = new Set(["hut", "house", "big_house", "pub", "fletcher", "harbour-building"]);
   function buildBuildingMesh(bld) {
-    const s = BUILDING_STYLE[bld.type] || BUILDING_STYLE.house;
+    const base = BUILDING_STYLE[bld.type] || BUILDING_STYLE.house;
+    const s = { ...base };
+    if (themeCfg.cubeWorld && CW_VARIED.has(bld.type)) {
+      s.roof = CW_ROOFS[Math.floor(hash2(Math.round(bld.x) * 7, Math.round(bld.y) * 13) * CW_ROOFS.length)];
+      s.wall = new T.Color(base.wall).lerp(new T.Color("#fbf3e2"), 0.45).getStyle();
+    }
     const w = Math.max(1, bld.w || 4);
     const d = Math.max(1, bld.h || 4);
     const x0 = bld.x, z0 = bld.y, x1 = bld.x + w, z1 = bld.y + d;
@@ -1101,8 +1110,10 @@ import * as THREE from "three";
       return finishBuilding(b, glow);
     }
 
-    // Walls.
+    // Walls on a stone footing.
     pushBoxMinMax(b, x0, 0, z0, x1, H, z1, wall, wall);
+    const stone = _c3.set("#9a9690");
+    pushBoxMinMax(b, x0 - 0.06, 0, z0 - 0.06, x1 + 0.06, 0.34, z1 + 0.06, stone, stone.clone().offsetHSL(0, 0, 0.06), 0.8);
     // Corner posts + a beam at mid height and under the roof (timber frame).
     for (const [px, pz] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) {
       pushBox(b, px, H / 2, pz, 0.32, H + 0.02, 0.32, trim, null);
@@ -1115,14 +1126,21 @@ import * as THREE from "three";
     }
     // Door (south face) and windows that glow softly.
     const doorX = Number.isFinite(bld.doorCenterX) ? bld.doorCenterX : x0 + w / 2;
-    pushBoxMinMax(b, doorX - 0.5, 0, z1, doorX + 0.5, 1.5, z1 + 0.08, _c.set("#4a2c16"), null);
+    pushBoxMinMax(b, doorX - 0.5, 0, z1, doorX + 0.5, 1.5, z1 + 0.1, _c.set("#4a2c16"), null);
     pushBoxMinMax(b, doorX - 0.62, 1.5, z1, doorX + 0.62, 1.66, z1 + 0.12, trim, null);
     const winY = Math.min(H - 0.7, 1.55);
     const winCol = _c2.set("#ffd98a").multiplyScalar(0.55);
+    const shutter = new T.Color(s.roof).multiplyScalar(0.8);
     for (let wx = x0 + 1; wx < x1 - 0.5; wx += 2) {
       if (Math.abs(wx + 0.5 - doorX) < 1.1) continue;
       pushBoxMinMax(glow, wx + 0.15, winY - 0.3, z1 - 0.02, wx + 0.85, winY + 0.3, z1 + 0.05, winCol, null, 1);
       pushBoxMinMax(glow, wx + 0.15, winY - 0.3, z0 - 0.05, wx + 0.85, winY + 0.3, z0 + 0.02, winCol, null, 1);
+      if (themeCfg.cubeWorld) {
+        // Shutters and a sill on the street side.
+        pushBoxMinMax(b, wx - 0.02, winY - 0.34, z1, wx + 0.14, winY + 0.34, z1 + 0.09, shutter, null, 0.9);
+        pushBoxMinMax(b, wx + 0.86, winY - 0.34, z1, wx + 1.02, winY + 0.34, z1 + 0.09, shutter, null, 0.9);
+        pushBoxMinMax(b, wx + 0.08, winY - 0.42, z1, wx + 0.92, winY - 0.32, z1 + 0.14, trim, null, 0.9);
+      }
     }
     for (let wz = z0 + 1; wz < z1 - 0.5; wz += 2) {
       pushBoxMinMax(glow, x0 - 0.05, winY - 0.3, wz + 0.15, x0 + 0.02, winY + 0.3, wz + 0.85, winCol, null, 1);
@@ -1179,6 +1197,7 @@ import * as THREE from "three";
   function finishBuilding(b, glow) {
     const group = new T.Group();
     const mat = new T.MeshLambertMaterial({ vertexColors: true, transparent: false, opacity: 1 });
+    addVoxelGrain(mat, 3.0, 0.08, "building");
     const mesh = new T.Mesh(buffersToGeometry(b), mat);
     mesh.userData.ownMaterial = true;
     mesh.castShadow = true;
