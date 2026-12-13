@@ -849,3 +849,42 @@ test("3D view: renders, D moves right on screen, a click reaches the world, and 
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("3D view with post-processing is never a black screen (overworld and a dungeon)", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    await page.eval(`set3DMode(true); Render3D.setQuality(1); true`); // god rays + grade, cheap enough for software GL
+    // Render a frame and copy the WebGL canvas in the same task, before the browser clears it.
+    const brightness = () => page.eval(`(() => {
+      render3DFrame();
+      const src = document.getElementById("game3d");
+      const c = document.createElement("canvas");
+      c.width = 160; c.height = 90;
+      const g = c.getContext("2d");
+      g.drawImage(src, 0, 0, 160, 90);
+      const { data } = g.getImageData(0, 0, 160, 90);
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 4) sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      return sum / (data.length / 4);
+    })()`);
+    try {
+      for (const [name, x, y, min] of [["hub", 4, 6, 40], ["dungeon", 22000, 22020, 0.5]]) {
+        await page.eval(`send({ type: "modTeleport", x: ${x}, y: ${y} }); true`);
+        await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${x}, state.players.get(state.selfId).y - ${y}) < 2 && Render3D.stats().chunks > 3`, { label: `${name} built`, timeout: 15000 });
+        await delay(1500);
+        // Compare with a direct render of the same view (no post-processing).
+        await page.eval(`Render3D.setQuality(0); true`);
+        const direct = await brightness();
+        await page.eval(`Render3D.setQuality(1); true`);
+        await delay(300);
+        const post = await brightness();
+        assert.ok(direct > min, `${name} renders something (direct brightness ${direct.toFixed(1)})`);
+        assert.ok(post > direct * 0.5, `${name} with post-processing is not black (${post.toFixed(1)} vs ${direct.toFixed(1)} direct)`);
+      }
+    } finally {
+      await page.eval(`Render3D.setQuality(3, false); true`);
+    }
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});

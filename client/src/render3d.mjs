@@ -42,6 +42,7 @@ import * as THREE from "three";
   let sky = null;
   let sun = null;
   let hemi = null;
+  let torch = null; // warm light that follows the player in dark worlds
   let composer = null;
   let godRaysPass = null;
   let bloomPass = null;
@@ -300,6 +301,8 @@ import * as THREE from "three";
 
     sky = makeSky();
     scene.add(sky);
+    torch = new T.PointLight(0xffb36b, 0, 16, 1.4);
+    scene.add(torch);
 
     terrainGroup = new T.Group();
     waterGroup = new T.Group();
@@ -419,18 +422,21 @@ import * as THREE from "three";
       depth.type = T.UnsignedIntType;
       const target = new T.WebGLRenderTarget(w, h, { type: T.HalfFloatType, depthTexture: depth, samples: 4 });
       const comp = new EffectComposer(renderer, target);
-      // The second ping-pong target needs its own depth texture too (clone() may not copy it).
-      if (!comp.renderTarget2.depthTexture) {
-        const d2 = new T.DepthTexture(w, h);
-        d2.type = T.UnsignedIntType;
-        comp.renderTarget2.depthTexture = d2;
-      }
+      // The second ping-pong target needs its OWN depth texture: clone() shares the image source,
+      // and three.js gives textures with one source one GPU texture. Sharing it made the god-ray
+      // pass read the depth attached to the target it draws into (a feedback loop WebGL drops),
+      // which turned the screen black in some places (dungeons).
+      const d2 = new T.DepthTexture(w, h);
+      d2.type = T.UnsignedIntType;
+      comp.renderTarget2.depthTexture = d2;
       comp.addPass(new RenderPass(scene, camera));
 
       class GodRaysPass extends Pass {
         constructor() {
           super();
           this.material = new T.ShaderMaterial({
+            depthTest: false,
+            depthWrite: false,
             uniforms: {
               tDiffuse: { value: null },
               tDepth: { value: null },
@@ -487,6 +493,8 @@ import * as THREE from "three";
         constructor() {
           super();
           this.material = new T.ShaderMaterial({
+            depthTest: false,
+            depthWrite: false,
             uniforms: { tDiffuse: { value: null }, vignette: { value: 0.32 }, saturation: { value: 1.18 } },
             vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
             fragmentShader: `
@@ -536,8 +544,8 @@ import * as THREE from "three";
     fantasy:  { zenith: 0x3d8fe0, horizon: 0xcfe9ff, ground: 0x4f8b49, fog: [42, 98], sun: 2.6, hemi: 0.95, rays: 1.0, stars: 0, clouds: true },
     nautical: { zenith: 0x2f86d8, horizon: 0xd6f0ff, ground: 0x2a7fb0, fog: [48, 100], sun: 2.6, hemi: 1.0, rays: 1.0, stars: 0, clouds: true },
     alien:    { zenith: 0x2a1446, horizon: 0x8a4fb0, ground: 0x2b3a2e, fog: [36, 96], sun: 1.6, hemi: 0.7, rays: 0.7, stars: 0.6, clouds: false },
-    "sci-fi": { zenith: 0x03040a, horizon: 0x162034, ground: 0x10161f, fog: [36, 96], sun: 1.0, hemi: 0.65, rays: 0, stars: 1.0, clouds: false },
-    dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [18, 60], sun: 0.35, hemi: 0.45, rays: 0, stars: 0, clouds: false }
+    "sci-fi": { zenith: 0x03040a, horizon: 0x162034, ground: 0x10161f, fog: [36, 96], sun: 1.0, hemi: 0.65, rays: 0, stars: 1.0, clouds: false, torch: 12 },
+    dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [22, 70], sun: 0.6, hemi: 0.85, rays: 0, stars: 0, clouds: false, torch: 34 }
   };
   let themeCfg = THEMES.fantasy;
   function applyTheme(theme) {
@@ -553,6 +561,7 @@ import * as THREE from "three";
     sun.intensity = themeCfg.sun;
     hemi.intensity = themeCfg.hemi;
     cloudGroup.visible = themeCfg.clouds;
+    torch.intensity = themeCfg.torch || 0;
   }
 
   // ── terrain: voxel columns ──────────────────────────────────────────────────
@@ -1577,6 +1586,7 @@ import * as THREE from "three";
     updateCamera(ctx);
     cutoutUniforms.uCam.value.copy(camera.position);
     cutoutUniforms.uPlayer.value.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 1.0, ctx.camY);
+    if (torch.intensity > 0) torch.position.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 2.6, ctx.camY);
     updateSun(ctx);
     fadeOccluders(ctx.camX, ctx.camY);
     updateClouds(camSmooth.x, camSmooth.z, now / 1000);
@@ -1616,6 +1626,7 @@ import * as THREE from "three";
     heightAt,
     stats: () => ({ ...lastFrameStats, quality, frameMs: Math.round(frameEma), postprocessing: Boolean(composer) && quality >= 1, godRays: godRaysPass && godRaysPass.enabled ? godRaysPass.material.uniforms.strength.value : 0 }),
     setQuality,
+    _debug: () => ({ renderer, composer, scene, torch, sun, hemi, godRaysPass, bloomPass, camera }),
     isReady: () => ready
   };
 })();
