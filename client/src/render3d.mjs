@@ -1,15 +1,20 @@
 /*
- * render3d.js — optional Three.js renderer for Balathor.
+ * render3d.mjs — optional Three.js renderer for Balathor ("3D view").
  *
- * This is a *parallel* view of the exact same authoritative game state the 2D
- * canvas renderer draws. It owns nothing about gameplay: main.js feeds it a
- * compact per-frame payload (camera, visible chunks, buildings, entities) and
- * this module turns that into a procedural low-poly 3D scene that matches the
- * cosy hand-drawn vibe of the 2D art. Toggling 2D/3D only swaps which renderer
- * runs — input, networking and all HTML UI are untouched.
+ * A parallel view of the same authoritative game state the 2D canvas draws. It
+ * owns nothing about gameplay: main.js feeds it a per-frame payload (camera,
+ * visible chunks, buildings, entities, ships, effects) and this module turns
+ * that into a chunky voxel world in a Cube World-like style: terraced hills that
+ * flatten out around roads and towns, block-built trees and rocks, voxel houses
+ * with stepped roofs, big-headed characters with swinging limbs, a gradient sky
+ * with drifting voxel clouds, and screen-space god rays + bloom.
  *
- * Loaded as an ES module (Three.js resolved via the index.html import map) and
- * exposes a single global for the classic main.js script to call: `Render3D`.
+ * Heights here are purely visual. The game itself is flat 2D, so anything that
+ * stands on the ground (entities, chests, ships) is lifted onto the same
+ * heights the terrain mesh uses (heightAt()).
+ *
+ * Loaded as an ES module (Three.js via the index.html import map); exposes one
+ * global for the classic main.js script: `Render3D`.
  */
 import * as THREE from "three";
 
@@ -25,30 +30,113 @@ import * as THREE from "three";
   let ready = false;
   let canvasEl = null;
 
-  let terrainGroup = null;   // one merged mesh per visible chunk
-  let buildingGroup = null;  // one merged mesh per building
-  let entityGroup = null;    // one figure Group per entity id
+  let terrainGroup = null;
+  let waterGroup = null;
+  let glowGroup = null;
+  let buildingGroup = null;
+  let entityGroup = null;
+  let propGroup = null;
+  let fxGroup = null;
+  let cloudGroup = null;
   let baseGround = null;
-  let sun = null;            // shadow-casting key light (frustum follows the player)
-  let sunGlow = null;        // additive sky sprite for a god-ray feel
-  let composer = null;       // optional postprocessing chain (bloom); null = direct render
+  let sky = null;
+  let sun = null;
+  let hemi = null;
+  let composer = null;
+  let godRaysPass = null;
   let bloomPass = null;
 
-  const chunkMeshes = new Map();    // "cx,cy" -> Mesh
-  const buildingMeshes = new Map(); // "x,y"   -> Mesh
-  const entityFigures = new Map();  // id      -> Group
+  // ── adaptive quality ──────────────────────────────────────────────────────────
+  // 3: soft shadows, MSAA, bloom, god rays, full pixel ratio   2: no MSAA, smaller shadows
+  // 1: no shadows/bloom, god rays, pixel ratio 1               0: no post-processing, ratio 0.75
+  // Drops when frames run slow for ~2 s, climbs back after ~8 s of headroom. A saved choice
+  // (localStorage "balathor.render3dQuality" = 0..3) pins it.
+  const QUALITY_KEY = "balathor.render3dQuality";
+  let quality = 3;
+  let qualityPinned = false;
+  let frameEma = 16;
+  let slowFor = 0, fastFor = 0, lastFrameAt = 0;
+  try {
+    const saved = localStorage.getItem(QUALITY_KEY);
+    if (saved !== null && /^[0-3]$/.test(saved)) { quality = Number(saved); qualityPinned = true; }
+    else if (window.matchMedia && window.matchMedia("(pointer: coarse)").matches) quality = 1;
+  } catch { /* storage blocked */ }
 
-  // Reused scratch so we don't allocate THREE.Color every tile.
-  const _c = T ? new T.Color() : null;
-  const _c2 = T ? new T.Color() : null;
+  function applyQuality() {
+    if (!renderer) return;
+    const dpr = window.devicePixelRatio || 1;
+    const pr = quality >= 3 ? Math.min(dpr, 2) : quality === 2 ? Math.min(dpr, 1.5) : quality === 1 ? 1 : 0.75;
+    renderer.setPixelRatio(pr);
+    if (sun) {
+      sun.castShadow = quality >= 2;
+      const size = quality >= 3 ? 2048 : 1024;
+      if (sun.shadow.mapSize.x !== size) {
+        sun.shadow.mapSize.set(size, size);
+        if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+      }
+    }
+    if (composer) {
+      composer.setPixelRatio(pr);
+      const samples = quality >= 3 ? 4 : 0;
+      for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
+        if (rt.samples !== samples) { rt.samples = samples; rt.dispose(); }
+      }
+      if (bloomPass) bloomPass.enabled = quality >= 2;
+      if (godRaysPass) godRaysPass.enabled = quality >= 1;
+    }
+    setSize(viewW, viewH);
+  }
 
-  // Memoised: a WebGL probe must NOT run per frame — each call spins up a real
-  // GL context and browsers cap how many can be live (~16), so repeated probes
-  // intermittently fail and the caller flips back to 2D (a 2D/3D flicker).
+  function trackFrameTime(now) {
+    if (lastFrameAt) {
+      const dt = Math.min(250, now - lastFrameAt);
+      frameEma += (dt - frameEma) * 0.08;
+      if (!qualityPinned) {
+        if (frameEma > 38) { slowFor += dt; fastFor = 0; } else if (frameEma < 19) { fastFor += dt; slowFor = 0; } else { slowFor = 0; fastFor = 0; }
+        if (slowFor > 2000 && quality > 0) { quality -= 1; slowFor = 0; frameEma = 25; applyQuality(); }
+        else if (fastFor > 8000 && quality < 3) { quality += 1; fastFor = 0; applyQuality(); }
+      }
+    }
+    lastFrameAt = now;
+  }
+
+  function setQuality(q, pin = true) {
+    quality = Math.max(0, Math.min(3, Math.round(Number(q) || 0)));
+    qualityPinned = pin;
+    try { if (pin) localStorage.setItem(QUALITY_KEY, String(quality)); else localStorage.removeItem(QUALITY_KEY); } catch { /* ignore */ }
+    applyQuality();
+  }
+
+  const chunkMeshes = new Map();   // "cx,cy" -> { terrain, water, glow }
+  const chunkHeights = new Map();  // "cx,cy" -> Float32Array(CS*CS) of ground heights
+  const buildingMeshes = new Map(); // "x,y" -> { mesh, bld, fade }
+  const entityFigures = new Map();  // id -> Group
+  const shipModels = new Map();     // id -> Group
+  const propMeshes = new Map();     // id -> Mesh/Group (chests, loot)
+  const labelCache = new Map();     // text|color -> CanvasTexture
+  const fxMeshes = [];
+
+  const buildQueue = [];            // chunk keys waiting to be (re)built
+  const queued = new Set();
+
+  let chunkSize = 16;
+  let TILE = null;
+  let currentTheme = null;
+  let tileColorsFn = null;
+  let getTileFn = null;
+
+  const sunDir = new THREE.Vector3(-0.45, 0.34, -0.83).normalize(); // from the ground toward the sun (north-west, low)
+  const _v = new THREE.Vector3();
+  const _c = new THREE.Color();
+  const _c2 = new THREE.Color();
+  const _c3 = new THREE.Color();
+  const _ao = new THREE.Color();
+  const VIEW_CHUNKS = 6;            // build terrain this many chunks around the camera
+
+  // Memoised: a WebGL probe must NOT run per frame (each call creates a real GL context).
   let _supported = null;
   function isSupported() {
     if (_supported !== null) return _supported;
-    if (!T) { _supported = false; return false; }
     try {
       const c = document.createElement("canvas");
       const gl = c.getContext("webgl2") || c.getContext("webgl");
@@ -60,80 +148,87 @@ import * as THREE from "three";
     return _supported;
   }
 
-  // ── geometry helpers: append flat-shaded primitives into shared arrays ──────
-  // Each primitive writes positions, per-vertex colors and face normals so a
-  // single MeshLambertMaterial({vertexColors}) lights the whole merged mesh.
-  function pushTri(b, ax, ay, az, bx, by, bz, cx, cy, cz, col) {
-    const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
-    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
-    const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    const nl = Math.hypot(nx, ny, nz) || 1;
-    const r = col.r, g = col.g, bl = col.b;
-    b.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
-    for (let i = 0; i < 3; i++) { b.nor.push(nx / nl, ny / nl, nz / nl); b.col.push(r, g, bl); }
+  // ── deterministic noise (visual only) ──────────────────────────────────────
+  function hash2(x, y) {
+    let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+  function valueNoise(x, y) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  }
+  function fbm(x, y) {
+    return valueNoise(x, y) * 0.62 + valueNoise(x * 2.07 + 17.3, y * 2.07 - 9.1) * 0.27 + valueNoise(x * 4.31 - 5.7, y * 4.31 + 3.3) * 0.11;
   }
 
-  function pushQuad(b, p0, p1, p2, p3, col) {
-    pushTri(b, p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2], col);
-    pushTri(b, p0[0], p0[1], p0[2], p2[0], p2[1], p2[2], p3[0], p3[1], p3[2], col);
-  }
-
-  // Flat horizontal tile top centred at (x,z), spanning `s`, at height y.
-  function pushFlatTile(b, x, z, s, y, col) {
-    const h = s / 2;
-    pushQuad(b, [x - h, y, z - h], [x - h, y, z + h], [x + h, y, z + h], [x + h, y, z - h], col);
-  }
-
-  // Axis-aligned box from its centre.
-  function pushBox(b, x, y, z, sx, sy, sz, col, colTop) {
-    const hx = sx / 2, hy = sy / 2, hz = sz / 2;
-    const top = colTop || col;
-    // top
-    pushQuad(b, [x - hx, y + hy, z - hz], [x - hx, y + hy, z + hz], [x + hx, y + hy, z + hz], [x + hx, y + hy, z - hz], top);
-    // bottom
-    pushQuad(b, [x - hx, y - hy, z + hz], [x - hx, y - hy, z - hz], [x + hx, y - hy, z - hz], [x + hx, y - hy, z + hz], col);
-    // +z / -z
-    pushQuad(b, [x - hx, y - hy, z + hz], [x + hx, y - hy, z + hz], [x + hx, y + hy, z + hz], [x - hx, y + hy, z + hz], col);
-    pushQuad(b, [x + hx, y - hy, z - hz], [x - hx, y - hy, z - hz], [x - hx, y + hy, z - hz], [x + hx, y + hy, z - hz], col);
-    // +x / -x
-    pushQuad(b, [x + hx, y - hy, z + hz], [x + hx, y - hy, z - hz], [x + hx, y + hy, z - hz], [x + hx, y + hy, z + hz], col);
-    pushQuad(b, [x - hx, y - hy, z - hz], [x - hx, y - hy, z + hz], [x - hx, y + hy, z + hz], [x - hx, y + hy, z - hz], col);
-  }
-
-  // Four-sided pyramid (roof / tree canopy) from base centre.
-  function pushPyramid(b, x, yBase, z, baseX, baseZ, height, col) {
-    const hx = baseX / 2, hz = baseZ / 2, ay = yBase + height;
-    const apex = [x, ay, z];
-    const c0 = [x - hx, yBase, z - hz], c1 = [x - hx, yBase, z + hz];
-    const c2 = [x + hx, yBase, z + hz], c3 = [x + hx, yBase, z - hz];
-    pushTri(b, c0[0], c0[1], c0[2], c1[0], c1[1], c1[2], apex[0], apex[1], apex[2], col);
-    pushTri(b, c1[0], c1[1], c1[2], c2[0], c2[1], c2[2], apex[0], apex[1], apex[2], col);
-    pushTri(b, c2[0], c2[1], c2[2], c3[0], c3[1], c3[2], apex[0], apex[1], apex[2], col);
-    pushTri(b, c3[0], c3[1], c3[2], c0[0], c0[1], c0[2], apex[0], apex[1], apex[2], col);
-  }
-
+  // ── geometry buffers ─────────────────────────────────────────────────────────
   function newBuffers() { return { pos: [], col: [], nor: [] }; }
 
-  function buffersToMesh(b) {
+  function pushTriC(b, a, bb, c, ca, cb, cc) {
+    const nx = (bb[1] - a[1]) * (c[2] - a[2]) - (bb[2] - a[2]) * (c[1] - a[1]);
+    const ny = (bb[2] - a[2]) * (c[0] - a[0]) - (bb[0] - a[0]) * (c[2] - a[2]);
+    const nz = (bb[0] - a[0]) * (c[1] - a[1]) - (bb[1] - a[1]) * (c[0] - a[0]);
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    b.pos.push(a[0], a[1], a[2], bb[0], bb[1], bb[2], c[0], c[1], c[2]);
+    for (let i = 0; i < 3; i++) b.nor.push(nx / nl, ny / nl, nz / nl);
+    b.col.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b, cc.r, cc.g, cc.b);
+  }
+  // Quad p0..p3 (counter-clockwise seen from outside); colours per corner.
+  function pushQuad4(b, p0, p1, p2, p3, c0, c1, c2, c3) {
+    pushTriC(b, p0, p1, p2, c0, c1, c2);
+    pushTriC(b, p0, p2, p3, c0, c2, c3);
+  }
+  function pushQuad(b, p0, p1, p2, p3, col) { pushQuad4(b, p0, p1, p2, p3, col, col, col, col); }
+
+  // Axis-aligned box from min corner to max corner; sides fade darker toward the bottom (fake AO).
+  function pushBoxMinMax(b, x0, y0, z0, x1, y1, z1, col, colTop, aoBottom = 0.78) {
+    const top = colTop || col;
+    const bot = _ao.copy(col).multiplyScalar(aoBottom).clone();
+    pushQuad(b, [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], top);
+    pushQuad(b, [x0, y0, z1], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], bot);
+    pushQuad4(b, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], bot, bot, col, col);
+    pushQuad4(b, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], bot, bot, col, col);
+    pushQuad4(b, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], bot, bot, col, col);
+    pushQuad4(b, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], bot, bot, col, col);
+  }
+  function pushBox(b, cx, cy, cz, sx, sy, sz, col, colTop, ao) {
+    pushBoxMinMax(b, cx - sx / 2, cy - sy / 2, cz - sz / 2, cx + sx / 2, cy + sy / 2, cz + sz / 2, col, colTop, ao);
+  }
+
+  function buffersToGeometry(b) {
     if (!b.pos.length) return null;
     const geo = new T.BufferGeometry();
     geo.setAttribute("position", new T.Float32BufferAttribute(b.pos, 3));
     geo.setAttribute("color", new T.Float32BufferAttribute(b.col, 3));
     geo.setAttribute("normal", new T.Float32BufferAttribute(b.nor, 3));
-    const mat = new T.MeshLambertMaterial({ vertexColors: true });
-    const mesh = new T.Mesh(geo, mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    return mesh;
+    geo.computeBoundingSphere();
+    return geo;
   }
 
-  function disposeMesh(mesh) {
-    if (!mesh) return;
-    if (mesh.geometry) mesh.geometry.dispose();
-    if (mesh.material) {
-      if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-      else mesh.material.dispose();
-    }
+  // Shared materials (one per role; meshes share them so draw state stays cheap).
+  let matTerrain = null, matWater = null, matGlow = null, matFigure = null, matCloud = null;
+  function makeMaterials() {
+    matTerrain = new T.MeshLambertMaterial({ vertexColors: true });
+    matWater = new T.MeshPhongMaterial({ color: 0x3aa2d6, transparent: true, opacity: 0.74, shininess: 110, specular: 0xbfe6ff, depthWrite: false });
+    matGlow = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+    matGlow.color.setScalar(2.4); // glows run hot so the bloom pass picks them up
+    matFigure = new T.MeshLambertMaterial({ vertexColors: true });
+    matCloud = new T.MeshLambertMaterial({ color: 0xffffff, emissive: 0x9aa6b8, emissiveIntensity: 0.35 });
+  }
+
+  function disposeObject(obj) {
+    if (!obj) return;
+    obj.traverse?.((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material && o.userData.ownMaterial) {
+        if (o.material.map && o.userData.ownMap) o.material.map.dispose();
+        o.material.dispose();
+      }
+    });
   }
 
   // ── init ───────────────────────────────────────────────────────────────────
@@ -142,7 +237,7 @@ import * as THREE from "three";
     if (!isSupported()) return false;
     canvasEl = el;
     try {
-      renderer = new T.WebGLRenderer({ canvas: el, antialias: true });
+      renderer = new T.WebGLRenderer({ canvas: el, antialias: true, powerPreference: "high-performance" });
     } catch {
       return false;
     }
@@ -150,97 +245,252 @@ import * as THREE from "three";
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFSoftShadowMap;
     renderer.toneMapping = T.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.08;
     if ("outputColorSpace" in renderer) renderer.outputColorSpace = T.SRGBColorSpace;
 
+    makeMaterials();
     scene = new T.Scene();
-    camera = new T.PerspectiveCamera(55, 1, 0.1, 1600);
+    camera = new T.PerspectiveCamera(58, 1, 0.1, 3200);
 
-    scene.add(new T.HemisphereLight(0xddeeff, 0x44503a, 0.85));
-    sun = new T.DirectionalLight(0xfff2d8, 2.0);
-    sun.position.set(60, 120, 40);
+    hemi = new T.HemisphereLight(0xcfe8ff, 0x5a6b3a, 0.95);
+    scene.add(hemi);
+    sun = new T.DirectionalLight(0xffe7c2, 2.5);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.bias = -0.0004;
-    sun.shadow.normalBias = 0.04;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.05;
     const sc = sun.shadow.camera;
-    sc.near = 1; sc.far = 360; sc.left = -90; sc.right = 90; sc.top = 90; sc.bottom = -90;
+    sc.near = 1; sc.far = 400; sc.left = -55; sc.right = 55; sc.top = 55; sc.bottom = -55;
     sc.updateProjectionMatrix();
-    scene.add(sun);
-    scene.add(sun.target);
-    const rim = new T.DirectionalLight(0xbcd4ff, 0.35);
-    rim.position.set(-60, 50, -80);
-    scene.add(rim);
+    scene.add(sun, sun.target);
 
-    // Additive sun glow in the sky — a soft radial sprite that reads as sunlight
-    // bleeding through (a cheap volumetric / god-ray cue; true god rays come later).
-    const glowTex = makeGlowTexture();
-    sunGlow = new T.Sprite(new T.SpriteMaterial({ map: glowTex, color: 0xfff0c0, transparent: true, blending: T.AdditiveBlending, depthWrite: false, depthTest: false }));
-    sunGlow.scale.set(120, 120, 1);
-    scene.add(sunGlow);
+    sky = makeSky();
+    scene.add(sky);
 
     terrainGroup = new T.Group();
+    waterGroup = new T.Group();
+    glowGroup = new T.Group();
     buildingGroup = new T.Group();
     entityGroup = new T.Group();
-    scene.add(terrainGroup, buildingGroup, entityGroup);
+    propGroup = new T.Group();
+    fxGroup = new T.Group();
+    cloudGroup = new T.Group();
+    scene.add(terrainGroup, waterGroup, glowGroup, buildingGroup, entityGroup, propGroup, fxGroup, cloudGroup);
+    makeClouds();
 
-    // Infinite-ish base plane so unloaded areas read as ground, not void.
-    const baseMat = new T.MeshLambertMaterial({ color: 0x3f6b3a });
-    baseGround = new T.Mesh(new T.PlaneGeometry(4000, 4000), baseMat);
+    // Ground far below loaded terrain so unloaded areas read as land, not void.
+    baseGround = new T.Mesh(new T.PlaneGeometry(6000, 6000), new T.MeshLambertMaterial({ color: 0x4f8b49 }));
+    baseGround.userData.ownMaterial = true;
     baseGround.rotation.x = -Math.PI / 2;
-    baseGround.position.y = -0.3;
+    baseGround.position.y = -0.7;
     baseGround.receiveShadow = true;
     scene.add(baseGround);
 
     ready = true;
-    setupPostprocessing(); // async; upgrades to a bloom composer if addons load
+    applyQuality();
+    setupPostprocessing().then(applyQuality);
     return true;
   }
 
-  // Soft radial-gradient texture for the additive sun sprite.
-  function makeGlowTexture() {
-    const c = document.createElement("canvas");
-    c.width = c.height = 128;
-    const g = c.getContext("2d");
-    const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-    grad.addColorStop(0, "rgba(255,255,255,1)");
-    grad.addColorStop(0.25, "rgba(255,244,214,0.85)");
-    grad.addColorStop(1, "rgba(255,244,214,0)");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 128, 128);
-    const tex = new T.CanvasTexture(c);
-    if ("colorSpace" in tex) tex.colorSpace = T.SRGBColorSpace;
-    return tex;
+  // ── sky dome: horizon-to-zenith gradient, sun disc + halo, stars on dark themes ──
+  function makeSky() {
+    const mat = new T.ShaderMaterial({
+      side: T.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        zenith: { value: new T.Color(0x3d8fe0) },
+        horizon: { value: new T.Color(0xcfe9ff) },
+        sunColor: { value: new T.Color(0xfff1c9) },
+        sunDir: { value: sunDir.clone() },
+        sunStrength: { value: 1 },
+        stars: { value: 0 }
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position = p.xyww;
+        }`,
+      fragmentShader: `
+        uniform vec3 zenith; uniform vec3 horizon; uniform vec3 sunColor; uniform vec3 sunDir;
+        uniform float sunStrength; uniform float stars;
+        varying vec3 vDir;
+        float h3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        void main() {
+          vec3 d = normalize(vDir);
+          float up = clamp(d.y, -0.2, 1.0);
+          vec3 col = mix(horizon, zenith, pow(max(up, 0.0), 0.55));
+          col = mix(col, horizon * 0.82, clamp(-up * 4.0, 0.0, 1.0));
+          float s = max(dot(d, normalize(sunDir)), 0.0);
+          col += sunColor * (pow(s, 900.0) * 6.0 + pow(s, 24.0) * 0.45 + pow(s, 4.0) * 0.12) * sunStrength;
+          if (stars > 0.0) {
+            vec3 g = floor(d * 220.0);
+            float st = step(0.9965, h3(g)) * smoothstep(0.0, 0.25, up);
+            col += vec3(st) * stars;
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }`
+    });
+    const mesh = new T.Mesh(new T.SphereGeometry(1500, 32, 16), mat);
+    mesh.userData.ownMaterial = true;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = -10;
+    return mesh;
   }
 
-  // Optionally load postprocessing addons and build a bloom chain. Runs async so
-  // a missing/blocked addon just leaves `composer` null and we render directly.
+  // ── voxel clouds drifting high above ──────────────────────────────────────────
+  const clouds = [];
+  function makeClouds() {
+    for (let i = 0; i < 16; i++) {
+      const b = newBuffers();
+      const white = new T.Color(0xffffff);
+      const shade = new T.Color(0xe6edf5);
+      const n = 3 + Math.floor(hash2(i, 7) * 4);
+      for (let k = 0; k < n; k++) {
+        const w = 6 + hash2(i, k * 3) * 9, d = 5 + hash2(i, k * 5) * 7, h = 2 + hash2(i, k * 7) * 2.5;
+        const ox = (hash2(i, k * 11) - 0.5) * 14, oz = (hash2(i, k * 13) - 0.5) * 9;
+        pushBox(b, ox, h / 2, oz, w, h, d, shade, white, 0.9);
+      }
+      const mesh = new T.Mesh(buffersToGeometry(b), new T.MeshLambertMaterial({ vertexColors: true, emissive: 0x8090a8, emissiveIntensity: 0.45, transparent: true, opacity: 0.94 }));
+      mesh.userData.ownMaterial = true;
+      mesh.castShadow = false;
+      clouds.push({ mesh, ox: (hash2(i, 1) - 0.5) * 520, oz: (hash2(i, 2) - 0.5) * 520, y: 46 + hash2(i, 3) * 22, speed: 0.6 + hash2(i, 4) * 0.9 });
+      cloudGroup.add(mesh);
+    }
+  }
+  function updateClouds(cx, cz, t) {
+    for (const c of clouds) {
+      // Wrap within a 520-tile square around the camera so they never run out.
+      let x = c.ox + t * c.speed;
+      x = ((x % 520) + 520) % 520 - 260;
+      let z = c.oz;
+      c.mesh.position.set(cx + x, c.y, cz + z);
+    }
+  }
+
+  // ── postprocessing: god rays (screen-space light scattering from the sky) + bloom + grade ──
   async function setupPostprocessing() {
     try {
-      const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }] = await Promise.all([
+      const [{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }, { Pass, FullScreenQuad }] = await Promise.all([
         import("three/addons/postprocessing/EffectComposer.js"),
         import("three/addons/postprocessing/RenderPass.js"),
         import("three/addons/postprocessing/UnrealBloomPass.js"),
-        import("three/addons/postprocessing/OutputPass.js")
+        import("three/addons/postprocessing/OutputPass.js"),
+        import("three/addons/postprocessing/Pass.js")
       ]);
-      const w = (canvasEl && canvasEl.width) || 1280;
-      const h = (canvasEl && canvasEl.height) || 720;
-      const comp = new EffectComposer(renderer);
+      const w = viewW, h = viewH;
+      const depth = new T.DepthTexture(w, h);
+      depth.type = T.UnsignedIntType;
+      const target = new T.WebGLRenderTarget(w, h, { type: T.HalfFloatType, depthTexture: depth, samples: 4 });
+      const comp = new EffectComposer(renderer, target);
+      // The second ping-pong target needs its own depth texture too (clone() may not copy it).
+      if (!comp.renderTarget2.depthTexture) {
+        const d2 = new T.DepthTexture(w, h);
+        d2.type = T.UnsignedIntType;
+        comp.renderTarget2.depthTexture = d2;
+      }
       comp.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(new T.Vector2(w, h), 0.55, 0.5, 0.82);
+
+      class GodRaysPass extends Pass {
+        constructor() {
+          super();
+          this.material = new T.ShaderMaterial({
+            uniforms: {
+              tDiffuse: { value: null },
+              tDepth: { value: null },
+              sunUv: { value: new T.Vector2(0.5, 0.2) },
+              strength: { value: 0 },
+              rayColor: { value: new T.Color(0xffe2a8) },
+              aspect: { value: 1 }
+            },
+            vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+            fragmentShader: `
+              uniform sampler2D tDiffuse; uniform sampler2D tDepth; uniform vec2 sunUv;
+              uniform float strength; uniform vec3 rayColor; uniform float aspect;
+              varying vec2 vUv;
+              const int SAMPLES = 56;
+              float lightAt(vec2 uv) {
+                if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
+                float sky = step(0.99995, texture2D(tDepth, uv).x);
+                vec2 dd = (uv - sunUv) * vec2(aspect, 1.0);
+                return sky * exp(-dot(dd, dd) * 9.0);
+              }
+              void main() {
+                vec4 base = texture2D(tDiffuse, vUv);
+                if (strength <= 0.0) { gl_FragColor = base; return; }
+                vec2 delta = (vUv - sunUv) * (0.92 / float(SAMPLES));
+                vec2 uv = vUv;
+                float illum = 1.0, acc = 0.0;
+                for (int i = 0; i < SAMPLES; i++) {
+                  uv -= delta;
+                  acc += lightAt(uv) * illum;
+                  illum *= 0.968;
+                }
+                acc /= float(SAMPLES);
+                gl_FragColor = vec4(base.rgb + rayColor * acc * strength, base.a);
+              }`
+          });
+          this.fsQuad = new FullScreenQuad(this.material);
+        }
+        render(r, writeBuffer, readBuffer) {
+          this.material.uniforms.tDiffuse.value = readBuffer.texture;
+          this.material.uniforms.tDepth.value = readBuffer.depthTexture;
+          r.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+          this.fsQuad.render(r);
+        }
+        dispose() { this.material.dispose(); this.fsQuad.dispose(); }
+      }
+      godRaysPass = new GodRaysPass();
+      comp.addPass(godRaysPass);
+
+      bloomPass = new UnrealBloomPass(new T.Vector2(w, h), 0.42, 0.55, 0.86);
       comp.addPass(bloomPass);
+
+      // Gentle grade: a touch more saturation and warmth, soft vignette (Cube World's punchy palette).
+      class GradePass extends Pass {
+        constructor() {
+          super();
+          this.material = new T.ShaderMaterial({
+            uniforms: { tDiffuse: { value: null }, vignette: { value: 0.32 }, saturation: { value: 1.18 } },
+            vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+            fragmentShader: `
+              uniform sampler2D tDiffuse; uniform float vignette; uniform float saturation; varying vec2 vUv;
+              void main() {
+                vec4 c = texture2D(tDiffuse, vUv);
+                float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+                c.rgb = mix(vec3(l), c.rgb, saturation);
+                c.rgb *= vec3(1.03, 1.0, 0.97);
+                vec2 q = vUv - 0.5;
+                c.rgb *= 1.0 - dot(q, q) * vignette * 1.6;
+                gl_FragColor = c;
+              }`
+          });
+          this.fsQuad = new FullScreenQuad(this.material);
+        }
+        render(r, writeBuffer, readBuffer) {
+          this.material.uniforms.tDiffuse.value = readBuffer.texture;
+          r.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+          this.fsQuad.render(r);
+        }
+      }
+      comp.addPass(new GradePass());
       comp.addPass(new OutputPass());
       comp.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       comp.setSize(w, h);
       composer = comp;
     } catch (err) {
       composer = null;
-      if (window.console) console.warn("3D bloom postprocessing unavailable, rendering without it:", err && err.message);
+      if (window.console) console.warn("3D postprocessing unavailable, rendering without it:", err && err.message);
     }
   }
 
+  let viewW = 1280, viewH = 720;   // CSS-pixel size of the view (canvas.width is that times the pixel ratio)
   function setSize(w, h) {
-    if (!ready || !w || !h) return;
+    if (!w || !h) return;
+    viewW = w; viewH = h;
+    if (!renderer || !camera) return;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -248,286 +498,1073 @@ import * as THREE from "three";
   }
 
   // ── per-theme atmosphere ────────────────────────────────────────────────────
+  const THEMES = {
+    fantasy:  { zenith: 0x3d8fe0, horizon: 0xcfe9ff, ground: 0x4f8b49, fog: [42, 98], sun: 2.6, hemi: 0.95, rays: 1.0, stars: 0, clouds: true },
+    nautical: { zenith: 0x2f86d8, horizon: 0xd6f0ff, ground: 0x2a7fb0, fog: [48, 100], sun: 2.6, hemi: 1.0, rays: 1.0, stars: 0, clouds: true },
+    alien:    { zenith: 0x2a1446, horizon: 0x8a4fb0, ground: 0x2b3a2e, fog: [36, 96], sun: 1.6, hemi: 0.7, rays: 0.7, stars: 0.6, clouds: false },
+    "sci-fi": { zenith: 0x03040a, horizon: 0x162034, ground: 0x10161f, fog: [36, 96], sun: 1.0, hemi: 0.65, rays: 0, stars: 1.0, clouds: false },
+    dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [18, 60], sun: 0.35, hemi: 0.45, rays: 0, stars: 0, clouds: false }
+  };
+  let themeCfg = THEMES.fantasy;
   function applyTheme(theme) {
-    if (!ready) return;
-    let sky = 0x9fd3ff, ground = 0x3f6b3a, fogNear = 60, fogFar = 240;
-    if (theme === "sci-fi" || theme === "alien" || theme === "dungeon") {
-      sky = theme === "dungeon" ? 0x05060a : 0x070912;
-      ground = theme === "dungeon" ? 0x1a1410 : 0x0d1420;
-      fogNear = 40; fogFar = 170;
-    } else if (theme === "nautical") {
-      sky = 0xbfe6ff; ground = 0x2f6f86;
+    themeCfg = THEMES[theme] || THEMES.fantasy;
+    const horizon = new T.Color(themeCfg.horizon);
+    sky.material.uniforms.zenith.value.setHex(themeCfg.zenith);
+    sky.material.uniforms.horizon.value.copy(horizon);
+    sky.material.uniforms.sunStrength.value = themeCfg.rays > 0 ? 1 : 0;
+    sky.material.uniforms.stars.value = themeCfg.stars;
+    scene.fog = new T.Fog(horizon, themeCfg.fog[0], themeCfg.fog[1]);
+    scene.background = horizon;
+    baseGround.material.color.setHex(themeCfg.ground);
+    sun.intensity = themeCfg.sun;
+    hemi.intensity = themeCfg.hemi;
+    cloudGroup.visible = themeCfg.clouds;
+  }
+
+  // ── terrain: voxel columns ──────────────────────────────────────────────────
+  function isNatural(tile) {
+    return tile === TILE.GRASS || tile === TILE.DARK_GRASS || tile === TILE.FLOWERS || tile === TILE.TREE
+      || tile === TILE.SAND || tile === TILE.SNOW || tile === TILE.STONE;
+  }
+  const WATER_SURFACE = -0.2;
+  const WATER_BED = -0.62;
+
+  // Ground height (top of the column) for a tile, given how far it is from man-made ground.
+  function groundHeight(tile, x, y, distToBuilt) {
+    if (tile == null || tile === TILE.VOID) return WATER_BED;
+    if (tile === TILE.WATER) return WATER_BED;
+    if (tile === TILE.LAVA) return -0.25;
+    if (!isNatural(tile)) return 0;
+    const n = fbm(x * 0.043, y * 0.043);
+    let hill = Math.max(0, (n - 0.4) / 0.6) * 2.25;
+    if (tile === TILE.SAND) hill *= 0.35;
+    hill *= Math.min(1, distToBuilt / 4);
+    return Math.round(hill * 4) / 4; // terraces in quarter steps
+  }
+
+  function chunkKeyOf(cx, cy) { return cx + "," + cy; }
+
+  // Heights for a chunk plus a one-tile border, so faces against neighbours know how far to drop.
+  function computeChunkHeights(chunk) {
+    const CS = chunkSize;
+    const PAD = 5;           // 4 for the built-distance search + 1 for the border
+    const W = CS + PAD * 2;
+    const minX = chunk.cx * CS - PAD, minY = chunk.cy * CS - PAD;
+    const tiles = new Int16Array(W * W);
+    for (let y = 0; y < W; y++) {
+      for (let x = 0; x < W; x++) {
+        const lx = x - PAD, ly = y - PAD;
+        let t;
+        if (lx >= 0 && ly >= 0 && lx < CS && ly < CS) t = chunk.tiles[ly * CS + lx];
+        else t = getTileFn ? getTileFn(minX + x, minY + y) : TILE.GRASS;
+        tiles[y * W + x] = t == null ? -1 : t;
+      }
     }
-    scene.background = new T.Color(sky);
-    scene.fog = new T.Fog(sky, fogNear, fogFar);
-    if (baseGround) baseGround.material.color.setHex(ground);
-    const dark = theme === "sci-fi" || theme === "alien" || theme === "dungeon";
-    if (sun) sun.intensity = dark ? 0.9 : 2.0;
-    if (sunGlow) sunGlow.visible = !dark;
+    const B = CS + 2;
+    const heights = new Float32Array(B * B);
+    const tileGrid = new Int16Array(B * B);
+    for (let by = 0; by < B; by++) {
+      for (let bx = 0; bx < B; bx++) {
+        const gx = bx + PAD - 1, gy = by + PAD - 1;
+        const t = tiles[gy * W + gx];
+        tileGrid[by * B + bx] = t;
+        let dist = 5;
+        if (isNatural(t)) {
+          for (let dy = -4; dy <= 4 && dist > 1; dy++) {
+            for (let dx = -4; dx <= 4; dx++) {
+              const nt = tiles[(gy + dy) * W + (gx + dx)];
+              if (nt >= 0 && !isNatural(nt) && nt !== TILE.WATER && nt !== TILE.VOID) {
+                const d = Math.max(Math.abs(dx), Math.abs(dy));
+                if (d < dist) dist = d;
+              }
+            }
+          }
+        }
+        heights[by * B + bx] = groundHeight(t < 0 ? null : t, minX + gx, minY + gy, dist);
+      }
+    }
+    return { heights, tileGrid, B };
   }
 
-  // ── terrain ─────────────────────────────────────────────────────────────────
-  function tileHeight(tile, TILE) {
-    if (tile === TILE.WATER) return -0.22;
-    if (tile === TILE.LAVA) return -0.12;
-    return 0;
+  function jitter(col, x, y, amt) {
+    const j = (hash2(x * 3 + 1, y * 5 + 2) - 0.5) * amt;
+    col.r = Math.min(1, Math.max(0, col.r * (1 + j)));
+    col.g = Math.min(1, Math.max(0, col.g * (1 + j)));
+    col.b = Math.min(1, Math.max(0, col.b * (1 + j)));
+    return col;
   }
 
-  function buildChunkMesh(chunk, ctx) {
-    const { TILE, chunkSize, theme, getTileColors } = ctx;
-    const b = newBuffers();
-    const minX = chunk.cx * chunkSize;
-    const minY = chunk.cy * chunkSize;
-    const tiles = chunk.tiles;
-    if (!tiles) return null;
-    for (let ly = 0; ly < chunkSize; ly++) {
-      for (let lx = 0; lx < chunkSize; lx++) {
-        const tile = tiles[ly * chunkSize + lx];
-        if (tile == null) continue;
-        const wx = minX + lx + 0.5;
-        const wz = minY + ly + 0.5;
-        const pal = getTileColors(tile, theme) || ["#4f8b49"];
-        _c.set(pal[0]);
-        const isWall = tile === TILE.WALL || tile === TILE.HULL;
-        const isTree = tile === TILE.TREE || tile === TILE.HOME_TREE;
+  const EARTH = new THREE.Color("#7b5a3a");
+  const ROCK = new THREE.Color("#8b9196");
+  const TRUNK = new THREE.Color("#6e4a2c");
 
-        // ground bed under everything
-        _c2.copy(_c);
-        if (isTree) _c2.set("#3f6b3a");
-        pushFlatTile(b, wx, wz, 1, tileHeight(tile, TILE), _c2);
+  function palette(tile) {
+    return (tileColorsFn && tileColorsFn(tile, currentTheme)) || ["#4f8b49", "#6ba85c", "#35723d"];
+  }
 
-        if (isWall) {
-          _c.set(pal[0]);
-          const top = new T.Color(pal[1] || pal[0]);
-          pushBox(b, wx, 0.7, wz, 1, 1.4, 1, _c, top);
-        } else if (isTree) {
-          const trunk = new T.Color("#6c4b2e");
-          pushBox(b, wx, 0.55, wz, 0.34, 1.1, 0.34, trunk);
-          const leaf = new T.Color(pal[1] || pal[0]);
-          pushPyramid(b, wx, 1.0, wz, 1.5, 1.5, 1.7, leaf);
-          const leaf2 = new T.Color(pal[2] || pal[0]);
-          pushPyramid(b, wx, 1.8, wz, 1.0, 1.0, 1.2, leaf2);
-        } else if (tile === TILE.FIREPLACE || tile === TILE.LAVA || tile === TILE.ENERGY) {
-          // glowy accents stay flat but bright
+  function buildChunk(chunk) {
+    const CS = chunkSize;
+    const { heights, tileGrid, B } = computeChunkHeights(chunk);
+    const local = new Float32Array(CS * CS);
+    const terrain = newBuffers();
+    const water = newBuffers();
+    const glow = newBuffers();
+    const minX = chunk.cx * CS, minY = chunk.cy * CS;
+    const hAt = (lx, ly) => heights[(ly + 1) * B + (lx + 1)];
+    const tAt = (lx, ly) => tileGrid[(ly + 1) * B + (lx + 1)];
+    const top = new T.Color(), side = new T.Color(), lip = new T.Color(), dark = new T.Color();
+
+    for (let ly = 0; ly < CS; ly++) {
+      for (let lx = 0; lx < CS; lx++) {
+        const tile = tAt(lx, ly);
+        const wx = minX + lx, wz = minY + ly;
+        const h = hAt(lx, ly);
+        local[ly * CS + lx] = tile === TILE.WATER ? WATER_SURFACE : h;
+        if (tile < 0 || tile === TILE.VOID) continue;
+        const pal = palette(tile);
+        top.set(pal[0]);
+        if (tile === TILE.GRASS || tile === TILE.FLOWERS || tile === TILE.TREE) {
+          top.set(pal[0]).lerp(_c.set(pal[1] || pal[0]), hash2(wx, wz) * 0.35);
+        }
+        jitter(top, wx, wz, 0.12);
+
+        // Column top.
+        pushQuad(terrain, [wx, h, wz], [wx, h, wz + 1], [wx + 1, h, wz + 1], [wx + 1, h, wz], top);
+
+        // Sides where a neighbour sits lower: grass gets a green lip over earth, others a darker shade.
+        const natural = isNatural(tile);
+        side.copy(natural && tile !== TILE.SAND && tile !== TILE.SNOW && tile !== TILE.STONE ? EARTH : top).multiplyScalar(natural ? 1 : 0.78);
+        jitter(side, wx + 7, wz + 3, 0.1);
+        lip.copy(top).multiplyScalar(0.9);
+        const nbrs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+        for (const [dx, dy] of nbrs) {
+          const nh = hAt(lx + dx, ly + dy);
+          if (nh >= h - 0.001) continue;
+          const y0 = nh, y1 = h;
+          const lipY = Math.max(y0, y1 - 0.14);
+          dark.copy(side).multiplyScalar(0.68);
+          let a, bb, c, d;
+          if (dy === -1) { a = [wx + 1, 0, wz]; bb = [wx, 0, wz]; }
+          else if (dy === 1) { a = [wx, 0, wz + 1]; bb = [wx + 1, 0, wz + 1]; }
+          else if (dx === 1) { a = [wx + 1, 0, wz + 1]; bb = [wx + 1, 0, wz]; }
+          else { a = [wx, 0, wz]; bb = [wx, 0, wz + 1]; }
+          const q = (ya, yb, cb, ct) => pushQuad4(terrain, [a[0], ya, a[2]], [bb[0], ya, bb[2]], [bb[0], yb, bb[2]], [a[0], yb, a[2]], cb, cb, ct, ct);
+          if (natural && tile !== TILE.STONE && tile !== TILE.SAND && tile !== TILE.SNOW && y1 - y0 > 0.2) {
+            q(y0, lipY, dark, side);
+            q(lipY, y1, lip, lip);
+          } else {
+            q(y0, y1, dark, side);
+          }
+        }
+
+        // Props per tile.
+        if (tile === TILE.WATER) {
+          pushQuad(water, [wx, WATER_SURFACE, wz], [wx, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz], top);
+        } else if (tile === TILE.TREE || tile === TILE.HOME_TREE) {
+          pushTree(terrain, wx + 0.5, h, wz + 0.5, pal, wx, wz);
+        } else if (tile === TILE.STONE) {
+          pushRock(terrain, wx + 0.5, h, wz + 0.5, pal, wx, wz);
+        } else if (tile === TILE.FLOWERS) {
+          pushFlowers(terrain, wx, h, wz, pal);
+        } else if (tile === TILE.GRASS || tile === TILE.DARK_GRASS) {
+          if (hash2(wx * 7, wz * 11) < 0.16) pushTuft(terrain, wx, h, wz, top);
+        } else if (tile === TILE.WALL || tile === TILE.HULL || tile === TILE.WINDOW) {
+          pushWall(terrain, glow, wx, h, wz, tile, pal);
+        } else if (tile === TILE.LAVA || tile === TILE.ENERGY || tile === TILE.PORTAL) {
+          _c.set(pal[1] || pal[0]);
+          const gy = h + 0.02;
+          pushQuad(glow, [wx + 0.04, gy, wz + 0.04], [wx + 0.04, gy, wz + 0.96], [wx + 0.96, gy, wz + 0.96], [wx + 0.96, gy, wz + 0.04], _c);
+          if (tile === TILE.PORTAL) pushPortalPillar(glow, wx + 0.5, h, wz + 0.5, pal);
+        } else if (tile === TILE.FIREPLACE) {
+          pushBox(terrain, wx + 0.5, h + 0.45, wz + 0.5, 0.9, 0.9, 0.9, _c.set("#5a4a42"), null);
+          pushBox(glow, wx + 0.5, h + 0.32, wz + 0.5, 0.5, 0.4, 0.95, _c2.set("#ff8a2a"), null, 1);
+        } else if (tile === TILE.TABLE) {
+          pushBox(terrain, wx + 0.5, h + 0.62, wz + 0.5, 0.86, 0.12, 0.86, _c.set(pal[1]), null);
+          pushBox(terrain, wx + 0.5, h + 0.3, wz + 0.5, 0.16, 0.6, 0.16, _c.set(pal[2] || pal[0]), null);
+        } else if (tile === TILE.BED) {
+          pushBox(terrain, wx + 0.5, h + 0.22, wz + 0.5, 0.9, 0.44, 0.96, _c.set(pal[0]), _c2.set(pal[1]));
+          pushBox(terrain, wx + 0.5, h + 0.5, wz + 0.2, 0.7, 0.14, 0.28, _c.set("#f2efe6"), null);
+        } else if (tile === TILE.SHELF) {
+          pushBox(terrain, wx + 0.5, h + 0.8, wz + 0.3, 0.92, 1.6, 0.36, _c.set(pal[0]), _c2.set(pal[1]));
+        } else if (tile === TILE.CHAIR) {
+          pushBox(terrain, wx + 0.5, h + 0.24, wz + 0.5, 0.5, 0.48, 0.5, _c.set(pal[1]), null);
+          pushBox(terrain, wx + 0.5, h + 0.6, wz + 0.28, 0.5, 0.5, 0.1, _c.set(pal[0]), null);
+        } else if (tile === TILE.CHEST) {
+          pushChestGeo(terrain, wx + 0.5, h, wz + 0.5);
+        } else if (tile === TILE.STAIRS) {
+          for (let s = 0; s < 4; s++) pushBox(terrain, wx + 0.5, h + s * 0.12 + 0.06, wz + 0.15 + s * 0.22, 0.92, 0.12 + s * 0.24, 0.22, _c.set(pal[0] || "#8a6a4a"), null);
         }
       }
     }
-    return buffersToMesh(b);
+
+    const make = (b, mat, shadows) => {
+      const geo = buffersToGeometry(b);
+      if (!geo) return null;
+      const m = new T.Mesh(geo, mat);
+      m.castShadow = shadows;
+      m.receiveShadow = shadows;
+      return m;
+    };
+    return { terrain: make(terrain, matTerrain, true), water: make(water, matWater, false), glow: make(glow, matGlow, false), heights: local };
   }
 
-  function syncTerrain(ctx) {
-    const seen = new Set();
-    for (const chunk of ctx.chunks) {
-      const key = chunk.cx + "," + chunk.cy;
-      seen.add(key);
-      if (!chunkMeshes.has(key)) {
-        const mesh = buildChunkMesh(chunk, ctx);
-        if (mesh) { terrainGroup.add(mesh); chunkMeshes.set(key, mesh); }
-        else chunkMeshes.set(key, null);
+  // Cube World trees: a stout trunk under a cluster of leaf blocks, or a stepped pine.
+  function pushTree(b, x, h, z, pal, wx, wz) {
+    const r = hash2(wx * 13, wz * 17);
+    const leafA = _c.set(pal[1] || "#2f7a4e");
+    jitter(leafA, wx, wz, 0.18);
+    const leafB = _c2.copy(leafA).multiplyScalar(0.82);
+    const leafTop = leafA.clone().offsetHSL(0.01, 0.02, 0.06);
+    const snowy = currentTheme === "fantasy" && pal[0] && _c3.set(pal[0]).getHSL({}).l > 0.7;
+    if (r < 0.4) {
+      // pine
+      const th = 1.0 + r * 1.2;
+      pushBox(b, x, h + th / 2, z, 0.3, th, 0.3, TRUNK, null);
+      let y = h + th * 0.6;
+      const layers = 3 + (r < 0.2 ? 1 : 0);
+      for (let i = 0; i < layers; i++) {
+        const s = 1.7 - i * 0.38;
+        pushBox(b, x, y + 0.36, z, s, 0.72, s, i % 2 ? leafB : leafA, snowy ? _c3.set("#f4f8fb") : leafTop);
+        y += 0.62;
+      }
+    } else {
+      // round oak: trunk + one big block + 2-4 offset blocks
+      const th = 1.1 + r * 0.9;
+      pushBox(b, x, h + th / 2, z, 0.38, th, 0.38, TRUNK, null);
+      const cy = h + th + 0.55;
+      pushBox(b, x, cy, z, 1.65, 1.25, 1.65, leafA, leafTop);
+      const n = 2 + Math.floor(hash2(wx, wz * 3) * 3);
+      for (let i = 0; i < n; i++) {
+        const ox = (hash2(wx + i, wz) - 0.5) * 1.1, oz = (hash2(wx, wz + i * 5) - 0.5) * 1.1;
+        const s = 0.8 + hash2(wx * 3 + i, wz) * 0.5;
+        pushBox(b, x + ox, cy + 0.35 + hash2(i, wx) * 0.5, z + oz, s, s * 0.85, s, i % 2 ? leafB : leafA, leafTop);
       }
     }
-    for (const [key, mesh] of chunkMeshes) {
-      if (seen.has(key)) continue;
-      if (mesh) { terrainGroup.remove(mesh); disposeMesh(mesh); }
-      chunkMeshes.delete(key);
+  }
+
+  function pushRock(b, x, h, z, pal, wx, wz) {
+    const r = hash2(wx * 5, wz * 9);
+    const base = _c.set(pal[0]).lerp(ROCK, 0.3);
+    jitter(base, wx, wz, 0.16);
+    const topc = base.clone().offsetHSL(0, 0, 0.08);
+    const tall = 0.9 + r * 1.6;
+    pushBox(b, x, h + tall / 2, z, 1.0, tall, 1.0, base, topc);
+    if (r > 0.45) pushBox(b, x + (r - 0.5) * 0.4, h + tall + 0.25, z - 0.1, 0.62, 0.5, 0.62, base.clone().multiplyScalar(0.92), topc);
+  }
+
+  function pushFlowers(b, wx, h, wz, pal) {
+    for (let i = 0; i < 3; i++) {
+      const fx = wx + 0.2 + hash2(wx + i, wz * 3) * 0.6, fz = wz + 0.2 + hash2(wx * 5, wz + i) * 0.6;
+      pushBox(b, fx, h + 0.12, fz, 0.05, 0.24, 0.05, _c.set("#3f7a3a"), null);
+      pushBox(b, fx, h + 0.27, fz, 0.16, 0.12, 0.16, _c2.set(i % 2 ? (pal[1] || "#f2d46f") : (pal[2] || "#de6f99")), null, 1);
     }
   }
 
-  // ── buildings ────────────────────────────────────────────────────────────────
+  function pushTuft(b, wx, h, wz, col) {
+    const c = col.clone().offsetHSL(0, 0.05, 0.08);
+    const fx = wx + 0.25 + hash2(wx, wz * 7) * 0.5, fz = wz + 0.25 + hash2(wx * 3, wz) * 0.5;
+    pushBox(b, fx, h + 0.1, fz, 0.08, 0.2, 0.08, c, null, 0.85);
+    pushBox(b, fx + 0.1, h + 0.07, fz + 0.06, 0.07, 0.14, 0.07, c, null, 0.85);
+  }
+
+  function pushWall(b, glow, wx, h, wz, tile, pal) {
+    const wallH = 1.7;
+    const base = _c.set(pal[0]);
+    jitter(base, wx, wz, 0.1);
+    const topc = _c2.set(pal[1] || pal[0]);
+    if (tile === TILE.WINDOW) {
+      pushBox(b, wx + 0.5, h + 0.3, wz + 0.5, 1, 0.6, 1, base, null);
+      pushBox(glow, wx + 0.5, h + 0.95, wz + 0.5, 0.96, 0.7, 0.4, _c3.set(pal[1] || "#7cc7ff").multiplyScalar(0.8), null, 1);
+      pushBox(b, wx + 0.5, h + wallH - 0.2, wz + 0.5, 1, 0.4, 1, base, topc);
+      return;
+    }
+    // Stone-block wall: two courses of slightly offset blocks.
+    pushBox(b, wx + 0.5, h + wallH * 0.25, wz + 0.5, 1, wallH * 0.5, 1, base, null);
+    const upper = base.clone().multiplyScalar(0.94 + hash2(wx, wz * 3) * 0.1);
+    pushBox(b, wx + 0.5, h + wallH * 0.75, wz + 0.5, 1, wallH * 0.5, 1, upper, topc);
+  }
+
+  function pushPortalPillar(glow, x, h, z, pal) {
+    const c = _c.set(pal[1] || "#75f0ff").multiplyScalar(0.55);
+    pushBox(glow, x, h + 1.2, z, 0.18, 2.4, 0.18, c, null, 1);
+  }
+
+  function pushChestGeo(b, x, h, z) {
+    pushBox(b, x, h + 0.25, z, 0.7, 0.5, 0.5, _c.set("#7a5230"), _c2.set("#8f6238"));
+    pushBox(b, x, h + 0.52, z, 0.74, 0.08, 0.54, _c.set("#d4af37"), null, 1);
+    pushBox(b, x, h + 0.32, z + 0.26, 0.12, 0.16, 0.04, _c.set("#d4af37"), null, 1);
+  }
+
+  function enqueueChunk(key, front) {
+    if (queued.has(key)) return;
+    queued.add(key);
+    if (front) buildQueue.unshift(key); else buildQueue.push(key);
+  }
+
+  function syncTerrain(ctx, budgetMs) {
+    const seen = new Set();
+    const byKey = new Map();
+    const pcx = Math.floor(ctx.camX / chunkSize), pcy = Math.floor(ctx.camY / chunkSize);
+    for (const chunk of ctx.chunks) {
+      if (Math.abs(chunk.cx - pcx) > VIEW_CHUNKS || Math.abs(chunk.cy - pcy) > VIEW_CHUNKS) continue;
+      const key = chunkKeyOf(chunk.cx, chunk.cy);
+      seen.add(key);
+      byKey.set(key, chunk);
+      if (!chunkMeshes.has(key)) {
+        chunkMeshes.set(key, null);
+        enqueueChunk(key);
+        // A new neighbour changes this chunk's edge faces and hill fades: rebuild the ones around it.
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nk = chunkKeyOf(chunk.cx + dx, chunk.cy + dy);
+          if (chunkMeshes.get(nk)) enqueueChunk(nk);
+        }
+      }
+    }
+    for (const [key, entry] of chunkMeshes) {
+      if (seen.has(key)) continue;
+      removeChunkMeshes(entry);
+      chunkMeshes.delete(key);
+      chunkHeights.delete(key);
+    }
+    // Build nearest-first within a small time budget so entering an area never hitches.
+    if (buildQueue.length > 1) {
+      const fx = ctx.camX / chunkSize, fy = ctx.camY / chunkSize;
+      buildQueue.sort((a, b) => {
+        const [ax, ay] = a.split(",").map(Number), [bx, by] = b.split(",").map(Number);
+        return Math.hypot(ax + 0.5 - fx, ay + 0.5 - fy) - Math.hypot(bx + 0.5 - fx, by + 0.5 - fy);
+      });
+    }
+    const t0 = performance.now();
+    while (buildQueue.length && performance.now() - t0 < budgetMs) {
+      const key = buildQueue.shift();
+      queued.delete(key);
+      const chunk = byKey.get(key);
+      if (!chunk || !chunk.tiles) continue;
+      const built = buildChunk(chunk);
+      removeChunkMeshes(chunkMeshes.get(key));
+      if (built.terrain) terrainGroup.add(built.terrain);
+      if (built.water) waterGroup.add(built.water);
+      if (built.glow) glowGroup.add(built.glow);
+      chunkMeshes.set(key, built);
+      chunkHeights.set(key, built.heights);
+    }
+  }
+
+  function removeChunkMeshes(entry) {
+    if (!entry) return;
+    for (const k of ["terrain", "water", "glow"]) {
+      const m = entry[k];
+      if (!m) continue;
+      m.parent?.remove(m);
+      m.geometry.dispose();
+    }
+  }
+
+  // Ground height under a world point (what entities stand on).
+  function heightAt(x, y) {
+    const cx = Math.floor(x / chunkSize), cy = Math.floor(y / chunkSize);
+    const hts = chunkHeights.get(chunkKeyOf(cx, cy));
+    if (!hts) return 0;
+    const lx = Math.floor(x) - cx * chunkSize, ly = Math.floor(y) - cy * chunkSize;
+    const h = hts[ly * chunkSize + lx];
+    return Number.isFinite(h) ? Math.max(h, WATER_SURFACE - 0.25) : 0;
+  }
+
+  // ── buildings: timber-framed voxel houses with stepped roofs ───────────────────
   const BUILDING_STYLE = {
-    hut:        { wall: "#caa882", roof: "#9c5a3c", h: 2.0, roofH: 1.0 },
-    house:      { wall: "#dcc59a", roof: "#b54a3a", h: 2.6, roofH: 1.3 },
-    big_house:  { wall: "#e3d2ab", roof: "#9c3f55", h: 3.1, roofH: 1.5 },
-    pub:        { wall: "#c9a36a", roof: "#6e4a8a", h: 2.8, roofH: 1.4 },
-    fletcher:   { wall: "#b89366", roof: "#7a5230", h: 2.5, roofH: 1.2 },
-    treehouse:  { wall: "#8a6a44", roof: "#3f7a52", h: 3.4, roofH: 1.6 },
-    tower:      { wall: "#9aa0a6", roof: "#3a4a8a", h: 5.2, roofH: 2.2 },
-    castle:     { wall: "#a7adb4", roof: "#5a6470", h: 5.6, roofH: 1.6 },
-    "harbour-building":   { wall: "#b8a07a", roof: "#5a6f86", h: 2.8, roofH: 1.2 },
-    "harbour-lighthouse": { wall: "#e8e2d4", roof: "#c0392b", h: 6.0, roofH: 1.8 }
+    hut:        { wall: "#caa882", roof: "#9c5a3c", trim: "#6b4a2c", h: 2.0 },
+    house:      { wall: "#e4d0a4", roof: "#b54a3a", trim: "#6b4a2c", h: 2.6 },
+    big_house:  { wall: "#ecdcb6", roof: "#9c3f55", trim: "#5d3d26", h: 3.1 },
+    pub:        { wall: "#d1ab72", roof: "#6e4a8a", trim: "#5b3a22", h: 2.9 },
+    fletcher:   { wall: "#c39b6a", roof: "#7a5230", trim: "#4f3420", h: 2.5 },
+    treehouse:  { wall: "#8a6a44", roof: "#3f7a52", trim: "#4f3420", h: 3.4 },
+    tower:      { wall: "#a2a8ae", roof: "#3a4a8a", trim: "#6c7278", h: 5.4, tower: true },
+    castle:     { wall: "#adb3ba", roof: "#5a6470", trim: "#7c838a", h: 5.6, castle: true },
+    "harbour-building":   { wall: "#bfa77f", roof: "#4f6f8f", trim: "#5b4632", h: 2.8 },
+    "harbour-lighthouse": { wall: "#eee8da", roof: "#c0392b", trim: "#c0392b", h: 6.4, lighthouse: true }
   };
 
   function buildBuildingMesh(bld) {
     const s = BUILDING_STYLE[bld.type] || BUILDING_STYLE.house;
     const w = Math.max(1, bld.w || 4);
     const d = Math.max(1, bld.h || 4);
-    const cx = bld.x + w / 2;
-    const cz = bld.y + d / 2;
+    const x0 = bld.x, z0 = bld.y, x1 = bld.x + w, z1 = bld.y + d;
     const b = newBuffers();
-    const wall = new T.Color(s.wall);
-    const wallTop = new T.Color(s.wall).offsetHSL(0, 0, 0.05);
-    pushBox(b, cx, s.h / 2, cz, w, s.h, d, wall, wallTop);
-    const roof = new T.Color(s.roof);
-    pushPyramid(b, cx, s.h, cz, w + 0.4, d + 0.4, s.roofH, roof);
-    // door hint on the south face
-    const door = new T.Color("#3c2410");
-    pushBox(b, cx, 0.7, cz + d / 2 + 0.01, Math.min(1, w * 0.4), 1.3, 0.08, door);
-    return buffersToMesh(b);
+    const glow = newBuffers();
+    const wall = new T.Color(s.wall), trim = new T.Color(s.trim), roof = new T.Color(s.roof);
+    const H = s.h;
+
+    if (s.lighthouse) {
+      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+      const r = Math.min(w, d) * 0.42;
+      for (let i = 0; i < 6; i++) {
+        const sz = r * 2 * (1 - i * 0.07);
+        pushBox(b, cx, i * (H / 6) + H / 12, cz, sz, H / 6, sz, i % 2 ? roof : wall, null, 0.9);
+      }
+      pushBox(glow, cx, H + 0.5, cz, r * 1.1, 0.9, r * 1.1, _c.set("#fff2a8"), null, 1);
+      pushBox(b, cx, H + 1.15, cz, r * 1.4, 0.4, r * 1.4, roof, null);
+      return finishBuilding(b, glow);
+    }
+
+    // Walls.
+    pushBoxMinMax(b, x0, 0, z0, x1, H, z1, wall, wall);
+    // Corner posts + a beam at mid height and under the roof (timber frame).
+    for (const [px, pz] of [[x0, z0], [x1, z0], [x0, z1], [x1, z1]]) {
+      pushBox(b, px, H / 2, pz, 0.32, H + 0.02, 0.32, trim, null);
+    }
+    for (const yy of [H * 0.45, H - 0.12]) {
+      pushBoxMinMax(b, x0 - 0.06, yy - 0.09, z1 - 0.02, x1 + 0.06, yy + 0.09, z1 + 0.06, trim, null);
+      pushBoxMinMax(b, x0 - 0.06, yy - 0.09, z0 - 0.06, x1 + 0.06, yy + 0.09, z0 + 0.02, trim, null);
+      pushBoxMinMax(b, x0 - 0.06, yy - 0.09, z0, x0 + 0.02, yy + 0.09, z1, trim, null);
+      pushBoxMinMax(b, x1 - 0.02, yy - 0.09, z0, x1 + 0.06, yy + 0.09, z1, trim, null);
+    }
+    // Door (south face) and windows that glow softly.
+    const doorX = Number.isFinite(bld.doorCenterX) ? bld.doorCenterX : x0 + w / 2;
+    pushBoxMinMax(b, doorX - 0.5, 0, z1, doorX + 0.5, 1.5, z1 + 0.08, _c.set("#4a2c16"), null);
+    pushBoxMinMax(b, doorX - 0.62, 1.5, z1, doorX + 0.62, 1.66, z1 + 0.12, trim, null);
+    const winY = Math.min(H - 0.7, 1.55);
+    const winCol = _c2.set("#ffd98a").multiplyScalar(0.55);
+    for (let wx = x0 + 1; wx < x1 - 0.5; wx += 2) {
+      if (Math.abs(wx + 0.5 - doorX) < 1.1) continue;
+      pushBoxMinMax(glow, wx + 0.15, winY - 0.3, z1 - 0.02, wx + 0.85, winY + 0.3, z1 + 0.05, winCol, null, 1);
+      pushBoxMinMax(glow, wx + 0.15, winY - 0.3, z0 - 0.05, wx + 0.85, winY + 0.3, z0 + 0.02, winCol, null, 1);
+    }
+    for (let wz = z0 + 1; wz < z1 - 0.5; wz += 2) {
+      pushBoxMinMax(glow, x0 - 0.05, winY - 0.3, wz + 0.15, x0 + 0.02, winY + 0.3, wz + 0.85, winCol, null, 1);
+      pushBoxMinMax(glow, x1 - 0.02, winY - 0.3, wz + 0.15, x1 + 0.05, winY + 0.3, wz + 0.85, winCol, null, 1);
+    }
+
+    if (s.tower || s.castle) {
+      // Crenellations around the top.
+      const step = 1;
+      for (let x = x0; x < x1; x += step) {
+        if (Math.round((x - x0) / step) % 2) continue;
+        pushBox(b, x + 0.5, H + 0.3, z0 + 0.25, 0.9, 0.6, 0.5, wall, null);
+        pushBox(b, x + 0.5, H + 0.3, z1 - 0.25, 0.9, 0.6, 0.5, wall, null);
+      }
+      for (let z = z0; z < z1; z += step) {
+        if (Math.round((z - z0) / step) % 2) continue;
+        pushBox(b, x0 + 0.25, H + 0.3, z + 0.5, 0.5, 0.6, 0.9, wall, null);
+        pushBox(b, x1 - 0.25, H + 0.3, z + 0.5, 0.5, 0.6, 0.9, wall, null);
+      }
+      if (s.tower) {
+        const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+        for (let i = 0; i < 4; i++) {
+          const sz = Math.min(w, d) * (0.8 - i * 0.18);
+          pushBox(b, cx, H + 0.6 + i * 0.55, cz, sz, 0.55, sz, i % 2 ? roof.clone().multiplyScalar(0.85) : roof, null);
+        }
+      }
+      return finishBuilding(b, glow);
+    }
+
+    // Stepped voxel roof along the longer axis, with an overhang.
+    const alongX = w >= d;
+    const span = alongX ? d + 0.8 : w + 0.8;
+    const len = alongX ? w + 0.8 : d + 0.8;
+    const steps = Math.max(2, Math.ceil(span / 1.1));
+    const stepH = 0.42;
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    for (let i = 0; i < steps; i++) {
+      const width = span * (1 - i / steps);
+      if (width < 0.3) break;
+      const rc = (i % 2 ? roof.clone().multiplyScalar(0.88) : roof);
+      const y = H + i * stepH + stepH / 2;
+      if (alongX) pushBox(b, cx, y, cz, len, stepH, width, rc, rc.clone().offsetHSL(0, 0, 0.05));
+      else pushBox(b, cx, y, cz, width, stepH, len, rc, rc.clone().offsetHSL(0, 0, 0.05));
+    }
+    // Chimney on some houses.
+    if (hash2(bld.x, bld.y) > 0.45) {
+      const chx = alongX ? x0 + w * 0.75 : cx + w * 0.22;
+      const chz = alongX ? cz + d * 0.22 : z0 + d * 0.75;
+      pushBox(b, chx, H + steps * stepH * 0.6, chz, 0.5, steps * stepH * 1.1, 0.5, _c.set("#7d6f66"), null);
+    }
+    return finishBuilding(b, glow);
+  }
+
+  function finishBuilding(b, glow) {
+    const group = new T.Group();
+    const mat = new T.MeshLambertMaterial({ vertexColors: true, transparent: false, opacity: 1 });
+    const mesh = new T.Mesh(buffersToGeometry(b), mat);
+    mesh.userData.ownMaterial = true;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    const gg = buffersToGeometry(glow);
+    if (gg) {
+      const gmat = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false, transparent: false });
+      gmat.color.setScalar(1.9);
+      const gm = new T.Mesh(gg, gmat);
+      gm.userData.ownMaterial = true;
+      group.add(gm);
+    }
+    return group;
   }
 
   function syncBuildings(ctx) {
     const seen = new Set();
+    const range = (VIEW_CHUNKS + 1) * chunkSize;
     for (const bld of ctx.buildings) {
+      if (Math.abs(bld.x - ctx.camX) > range || Math.abs(bld.y - ctx.camY) > range) continue;
       const key = bld.x + "," + bld.y;
       seen.add(key);
       if (!buildingMeshes.has(key)) {
-        const mesh = buildBuildingMesh(bld);
-        if (mesh) { buildingGroup.add(mesh); buildingMeshes.set(key, mesh); }
-        else buildingMeshes.set(key, null);
+        const group = buildBuildingMesh(bld);
+        buildingGroup.add(group);
+        buildingMeshes.set(key, { group, bld, fade: 1 });
       }
     }
-    for (const [key, mesh] of buildingMeshes) {
+    for (const [key, entry] of buildingMeshes) {
       if (seen.has(key)) continue;
-      if (mesh) { buildingGroup.remove(mesh); disposeMesh(mesh); }
+      buildingGroup.remove(entry.group);
+      disposeObject(entry.group);
       buildingMeshes.delete(key);
     }
   }
 
-  // ── entities (players / npcs / mobs) ─────────────────────────────────────────
-  function makeFigure(ent) {
+  // Buildings between the camera and the player (or around the player) turn see-through.
+  function fadeOccluders(px, pz) {
+    const cx = camera.position.x, cz = camera.position.z;
+    for (const entry of buildingMeshes.values()) {
+      const b = entry.bld;
+      const x0 = b.x - 0.4, z0 = b.y - 0.4, x1 = b.x + (b.w || 4) + 0.4, z1 = b.y + (b.h || 4) + 0.4;
+      let occluding = px > x0 && px < x1 && pz > z0 && pz < z1;
+      if (!occluding) occluding = segmentHitsBox(cx, cz, px, pz, x0, z0, x1, z1);
+      const target = occluding ? 0.22 : 1;
+      entry.fade += (target - entry.fade) * 0.18;
+      const faded = entry.fade < 0.98;
+      entry.group.traverse((o) => {
+        if (!o.material) return;
+        o.material.transparent = faded;
+        o.material.opacity = faded ? entry.fade : 1;
+        o.material.depthWrite = !faded;
+      });
+    }
+  }
+
+  function segmentHitsBox(ax, az, bx, bz, x0, z0, x1, z1) {
+    let t0 = 0, t1 = 1;
+    const dx = bx - ax, dz = bz - az;
+    for (const [p, q] of [[-dx, ax - x0], [dx, x1 - ax], [-dz, az - z0], [dz, z1 - az]]) {
+      if (p === 0) { if (q < 0) return false; continue; }
+      const r = q / p;
+      if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+      else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return t1 > t0 && t0 < 0.96;
+  }
+
+  // ── characters: big heads, chunky limbs that swing when walking ─────────────────
+  function figureMat(color) {
+    const m = new T.MeshLambertMaterial({ color });
+    return m;
+  }
+  function limb(w, h, d, mat, pivotY) {
+    // A box hanging below its pivot (shoulder / hip) so rotation.x swings it.
+    const pivot = new T.Group();
+    const mesh = new T.Mesh(new T.BoxGeometry(w, h, d), mat);
+    mesh.position.y = -h / 2;
+    mesh.userData.ownMaterial = false;
+    pivot.add(mesh);
+    pivot.position.y = pivotY;
+    return pivot;
+  }
+
+  function makeHumanoid(ent) {
     const g = new T.Group();
-    const body = new T.Color(ent.body || "#8a8f98");
+    const inner = new T.Group(); // faces +x like the 2D facing angle
+    g.add(inner);
+    const body = new T.Color(ent.body || "#6f7b8a");
     const accent = new T.Color(ent.accent || ent.body || "#d8d8d8");
     const skin = new T.Color(ent.skin || "#e8b98a");
+    const mats = [figureMat(body), figureMat(accent.clone().offsetHSL(0, -0.05, -0.2)), figureMat(skin), figureMat(accent), figureMat(new T.Color(0x1d1a22))];
+    const [bodyMat, legMat, skinMat, accentMat, eyeMat] = mats;
+    g.userData.mats = mats;
 
-    if (ent.kind === "slime") {
-      const mat = new T.MeshLambertMaterial({ color: body });
-      const blob = new T.Mesh(new T.SphereGeometry(0.55, 12, 10), mat);
-      blob.scale.set(1, 0.62, 1);
-      blob.position.y = 0.34;
-      g.add(blob);
-      const eyeMat = new T.MeshLambertMaterial({ color: 0x101418 });
-      for (const sx of [-0.18, 0.18]) {
-        const eye = new T.Mesh(new T.SphereGeometry(0.07, 6, 6), eyeMat);
-        eye.position.set(sx, 0.42, 0.42);
-        g.add(eye);
-      }
-      g.userData.spin = false;
-      return g;
+    const legL = limb(0.2, 0.42, 0.2, legMat, 0.44); legL.position.z = -0.13;
+    const legR = limb(0.2, 0.42, 0.2, legMat, 0.44); legR.position.z = 0.13;
+    inner.add(legL, legR);
+    const torso = new T.Mesh(new T.BoxGeometry(0.42, 0.5, 0.56), bodyMat);
+    torso.position.y = 0.68;
+    inner.add(torso);
+    const belt = new T.Mesh(new T.BoxGeometry(0.44, 0.08, 0.58), legMat);
+    belt.position.y = 0.48;
+    inner.add(belt);
+    const armL = limb(0.16, 0.44, 0.16, bodyMat, 0.9); armL.position.z = -0.37;
+    const armR = limb(0.16, 0.44, 0.16, bodyMat, 0.9); armR.position.z = 0.37;
+    for (const a of [armL, armR]) {
+      const hand = new T.Mesh(new T.BoxGeometry(0.17, 0.14, 0.17), skinMat);
+      hand.position.y = -0.48;
+      a.add(hand);
     }
-
-    const bodyMat = new T.MeshLambertMaterial({ color: body });
-    const legMat = new T.MeshLambertMaterial({ color: accent.clone().offsetHSL(0, 0, -0.18) });
-    const skinMat = new T.MeshLambertMaterial({ color: skin });
-    const accentMat = new T.MeshLambertMaterial({ color: accent });
-
-    const legs = new T.Mesh(new T.BoxGeometry(0.52, 0.55, 0.42), legMat);
-    legs.position.y = 0.28; g.add(legs);
-    const torso = new T.Mesh(new T.BoxGeometry(0.66, 0.75, 0.44), bodyMat);
-    torso.position.y = 0.92; g.add(torso);
-    // shoulders / arms
-    for (const sx of [-0.46, 0.46]) {
-      const arm = new T.Mesh(new T.BoxGeometry(0.22, 0.62, 0.3), bodyMat);
-      arm.position.set(sx, 0.92, 0); g.add(arm);
+    inner.add(armL, armR);
+    const head = new T.Group();
+    head.position.y = 1.25;
+    const skull = new T.Mesh(new T.BoxGeometry(0.66, 0.62, 0.66), skinMat);
+    head.add(skull);
+    for (const ez of [-0.14, 0.14]) {
+      const eye = new T.Mesh(new T.BoxGeometry(0.04, 0.13, 0.09), eyeMat);
+      eye.position.set(0.335, 0.02, ez);
+      head.add(eye);
     }
-    const head = new T.Mesh(new T.BoxGeometry(0.5, 0.5, 0.48), skinMat);
-    head.position.y = 1.55; g.add(head);
-    // facing marker (nose/visor) on +x so rotation reads clearly
-    const nose = new T.Mesh(new T.BoxGeometry(0.14, 0.18, 0.16), accentMat);
-    nose.position.set(0.26, 1.55, 0); g.add(nose);
-
-    // class hat
+    // Hair / headgear by class.
     if (ent.classId === "mage") {
-      const hat = new T.Mesh(new T.ConeGeometry(0.34, 0.7, 8), accentMat);
-      hat.position.y = 2.05; g.add(hat);
+      const brim = new T.Mesh(new T.BoxGeometry(0.86, 0.08, 0.86), accentMat);
+      brim.position.y = 0.33; head.add(brim);
+      for (let i = 0; i < 3; i++) {
+        const s = 0.54 - i * 0.15;
+        const tier = new T.Mesh(new T.BoxGeometry(s, 0.22, s), accentMat);
+        tier.position.set(-0.04 * i, 0.47 + i * 0.2, 0);
+        head.add(tier);
+      }
     } else if (ent.classId === "knight") {
-      const helm = new T.Mesh(new T.BoxGeometry(0.52, 0.3, 0.5), accentMat);
-      helm.position.y = 1.86; g.add(helm);
-      const crest = new T.Mesh(new T.BoxGeometry(0.12, 0.34, 0.46), new T.MeshLambertMaterial({ color: body }));
-      crest.position.y = 2.12; g.add(crest);
+      const helm = new T.Mesh(new T.BoxGeometry(0.72, 0.4, 0.72), accentMat);
+      helm.position.y = 0.16; head.add(helm);
+      const visor = new T.Mesh(new T.BoxGeometry(0.06, 0.08, 0.5), eyeMat);
+      visor.position.set(0.37, 0.06, 0); head.add(visor);
+      const plume = new T.Mesh(new T.BoxGeometry(0.42, 0.12, 0.1), bodyMat);
+      plume.position.set(-0.05, 0.42, 0); head.add(plume);
     } else if (ent.classId === "ranger") {
-      const hood = new T.Mesh(new T.ConeGeometry(0.32, 0.4, 6), accentMat);
-      hood.position.y = 1.92; g.add(hood);
+      const hood = new T.Mesh(new T.BoxGeometry(0.72, 0.36, 0.72), accentMat);
+      hood.position.set(-0.04, 0.2, 0); head.add(hood);
+      const back = new T.Mesh(new T.BoxGeometry(0.2, 0.5, 0.6), accentMat);
+      back.position.set(-0.36, -0.05, 0); head.add(back);
+    } else {
+      const hair = new T.Mesh(new T.BoxGeometry(0.7, 0.18, 0.7), legMat);
+      hair.position.set(-0.03, 0.3, 0); head.add(hair);
     }
+    inner.add(head);
+
+    // Weapon in the right hand / on the back.
+    if (ent.classId === "knight") {
+      const sword = new T.Mesh(new T.BoxGeometry(0.06, 0.7, 0.1), figureMat(0xd8dde3));
+      sword.position.set(0.12, -0.75, 0); armR.add(sword);
+      const shield = new T.Mesh(new T.BoxGeometry(0.08, 0.5, 0.42), accentMat);
+      shield.position.set(0.06, -0.35, -0.08); armL.add(shield);
+    } else if (ent.classId === "mage") {
+      const staff = new T.Mesh(new T.BoxGeometry(0.07, 1.2, 0.07), figureMat(0x7a5230));
+      staff.position.set(0.1, -0.35, 0); armR.add(staff);
+      const orb = new T.Mesh(new T.BoxGeometry(0.16, 0.16, 0.16), new T.MeshBasicMaterial({ color: accent.clone().offsetHSL(0, 0.2, 0.2), toneMapped: false }));
+      orb.userData.ownMaterial = true;
+      orb.position.set(0.1, 0.3, 0); armR.add(orb);
+    } else if (ent.classId === "ranger") {
+      const bow = new T.Mesh(new T.BoxGeometry(0.06, 0.8, 0.06), figureMat(0x8a5a2c));
+      bow.position.set(-0.24, 0.72, 0.1); bow.rotation.x = 0.5; inner.add(bow);
+    }
+
+    g.userData.parts = { legL, legR, armL, armR, head, inner, torso };
     return g;
   }
 
-  function syncEntities(ctx) {
+  function makeBeast(ent) {
+    const g = new T.Group();
+    const inner = new T.Group();
+    g.add(inner);
+    const body = new T.Color(ent.body || "#7a5a3c");
+    const mats = [figureMat(body), figureMat(body.clone().multiplyScalar(0.75)), figureMat(new T.Color(0x16131a)), figureMat(new T.Color(ent.accent || "#d8c8b0"))];
+    g.userData.mats = mats;
+    const [bodyMat, darkMat, eyeMat, accMat] = mats;
+    const torso = new T.Mesh(new T.BoxGeometry(0.95, 0.5, 0.52), bodyMat);
+    torso.position.y = 0.62; inner.add(torso);
+    const head = new T.Group(); head.position.set(0.6, 0.82, 0);
+    const skull = new T.Mesh(new T.BoxGeometry(0.46, 0.42, 0.44), bodyMat); head.add(skull);
+    const snout = new T.Mesh(new T.BoxGeometry(0.22, 0.2, 0.26), accMat); snout.position.set(0.3, -0.07, 0); head.add(snout);
+    for (const ez of [-0.13, 0.13]) { const e = new T.Mesh(new T.BoxGeometry(0.04, 0.08, 0.07), eyeMat); e.position.set(0.235, 0.07, ez); head.add(e); }
+    for (const ez of [-0.14, 0.14]) { const ear = new T.Mesh(new T.BoxGeometry(0.1, 0.16, 0.1), darkMat); ear.position.set(-0.08, 0.27, ez); head.add(ear); }
+    inner.add(head);
+    const legs = [];
+    for (const [lx, lz] of [[0.32, -0.17], [0.32, 0.17], [-0.32, -0.17], [-0.32, 0.17]]) {
+      const l = limb(0.16, 0.4, 0.16, darkMat, 0.42); l.position.set(lx, 0.42, lz); inner.add(l); legs.push(l);
+    }
+    const tail = limb(0.1, 0.36, 0.1, darkMat, 0.78); tail.position.x = -0.5; tail.rotation.z = -0.9; inner.add(tail);
+    g.userData.parts = { legs, head, inner, torso };
+    return g;
+  }
+
+  function makeSlime(ent) {
+    const g = new T.Group();
+    const col = new T.Color(ent.body || "#6fd06a");
+    const mat = new T.MeshLambertMaterial({ color: col, transparent: true, opacity: 0.86, emissive: col.clone().multiplyScalar(0.15) });
+    const core = new T.Mesh(new T.BoxGeometry(0.85, 0.62, 0.85), mat);
+    core.position.y = 0.31;
+    const top = new T.Mesh(new T.BoxGeometry(0.6, 0.18, 0.6), mat);
+    top.position.y = 0.7;
+    const eyeMat = figureMat(0x101418);
+    const inner = new T.Group();
+    inner.add(core, top);
+    for (const ez of [-0.17, 0.17]) { const e = new T.Mesh(new T.BoxGeometry(0.04, 0.14, 0.1), eyeMat); e.position.set(0.43, 0.42, ez); inner.add(e); }
+    g.add(inner);
+    g.userData.mats = [mat, eyeMat];
+    g.userData.parts = { inner, core };
+    return g;
+  }
+
+  function makeFigure(ent) {
+    if (ent.kind === "slime") return makeSlime(ent);
+    if (ent.kind === "beast") return makeBeast(ent);
+    return makeHumanoid(ent);
+  }
+
+  // Every figure owns its geometries and materials (label textures are cached and shared).
+  function disposeFigure(fig) {
+    fig.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+  }
+
+  function labelTexture(text, color) {
+    const key = text + "|" + color;
+    let tex = labelCache.get(key);
+    if (tex) return tex;
+    const c = document.createElement("canvas");
+    c.width = 256; c.height = 48;
+    const g = c.getContext("2d");
+    g.font = "bold 26px system-ui, sans-serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.lineWidth = 6; g.strokeStyle = "rgba(10,12,18,0.85)";
+    g.strokeText(text, 128, 25);
+    g.fillStyle = color;
+    g.fillText(text, 128, 25);
+    tex = new T.CanvasTexture(c);
+    if ("colorSpace" in tex) tex.colorSpace = T.SRGBColorSpace;
+    if (labelCache.size > 300) { for (const [k, t] of labelCache) { t.dispose(); labelCache.delete(k); break; } }
+    labelCache.set(key, tex);
+    return tex;
+  }
+
+  function syncEntities(ctx, now) {
     const seen = new Set();
     for (const ent of ctx.entities) {
       seen.add(ent.id);
       let fig = entityFigures.get(ent.id);
-      if (!fig || fig.userData.kind !== ent.kind || fig.userData.classId !== ent.classId) {
-        if (fig) { entityGroup.remove(fig); fig.traverse((o) => disposeMesh(o)); }
+      if (!fig || fig.userData.kind !== ent.kind || fig.userData.classId !== ent.classId || fig.userData.body !== ent.body) {
+        if (fig) { entityGroup.remove(fig); disposeFigure(fig); }
         fig = makeFigure(ent);
         fig.userData.kind = ent.kind;
         fig.userData.classId = ent.classId;
-        fig.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-        const sc = ent.scale || 1;
-        fig.scale.setScalar(sc);
+        fig.userData.body = ent.body;
+        fig.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+        fig.scale.setScalar(ent.scale || 1);
+        if (ent.label) {
+          const sp = new T.Sprite(new T.SpriteMaterial({ map: labelTexture(ent.label, ent.labelColor || "#ffffff"), depthWrite: false, transparent: true }));
+          sp.scale.set(2.4, 0.45, 1);
+          sp.position.y = ent.kind === "beast" ? 1.45 : ent.kind === "slime" ? 1.25 : 2.0;
+          sp.renderOrder = 5;
+          fig.add(sp);
+          fig.userData.label = sp;
+        }
+        if (ent.hostile) {
+          const bg = new T.Sprite(new T.SpriteMaterial({ color: 0x1a0d0d, depthWrite: false }));
+          const fill = new T.Sprite(new T.SpriteMaterial({ color: 0xe0463a, depthWrite: false }));
+          bg.scale.set(1.1, 0.1, 1); fill.scale.set(1.06, 0.07, 1);
+          bg.center.set(0.5, 0.5); fill.center.set(0, 0.5);
+          const y = (fig.userData.label ? fig.userData.label.position.y : 1.6) - 0.3;
+          bg.position.y = y; fill.position.set(-0.53, y, 0);
+          bg.renderOrder = 6; fill.renderOrder = 7;
+          fig.add(bg, fill);
+          fig.userData.hp = { bg, fill };
+        }
+        if (ent.self) {
+          // Faint silhouette drawn only where something stands in front of you.
+          const xmat = new T.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.35, depthWrite: false, depthFunc: T.GreaterDepth });
+          const meshes = [];
+          fig.traverse((o) => { if (o.isMesh) meshes.push(o); });
+          for (const o of meshes) {
+            const ghost = new T.Mesh(o.geometry, xmat);
+            ghost.renderOrder = 8;
+            ghost.castShadow = false;
+            o.add(ghost);
+          }
+          fig.userData.xray = { material: xmat };
+        }
         entityGroup.add(fig);
         entityFigures.set(ent.id, fig);
       }
-      fig.position.set(ent.x, 0, ent.y);
-      fig.rotation.y = -(ent.facing || 0);
-      if (ent.kind === "slime") {
-        const t = (performance.now() / 320) + (ent.bob || 0);
-        fig.position.y = Math.abs(Math.sin(t)) * 0.18;
-      } else if (ent.moving) {
-        const t = (performance.now() / 130) + (ent.bob || 0);
-        fig.position.y = Math.abs(Math.sin(t)) * 0.09;
+      const ground = heightAt(ent.x, ent.y);
+      const gy = fig.userData.gy === undefined ? ground : fig.userData.gy + (ground - fig.userData.gy) * 0.25;
+      fig.userData.gy = gy;
+      fig.position.set(ent.x, gy, ent.y);
+      // Smoothly turn toward the facing angle (+x is "forward" for the inner group).
+      const want = -(ent.facing || 0);
+      const cur = fig.userData.yaw ?? want;
+      let d = want - cur;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      fig.userData.yaw = cur + d * 0.3;
+      fig.rotation.y = fig.userData.yaw;
+      animateFigure(fig, ent, now);
+      if (fig.userData.hp && Number.isFinite(ent.hp) && Number.isFinite(ent.maxHp) && ent.maxHp > 0) {
+        const pct = Math.max(0, Math.min(1, ent.hp / ent.maxHp));
+        fig.userData.hp.fill.scale.x = 1.06 * Math.max(0.001, pct);
       }
     }
     for (const [id, fig] of entityFigures) {
       if (seen.has(id)) continue;
       entityGroup.remove(fig);
-      fig.traverse((o) => disposeMesh(o));
+      disposeFigure(fig);
       entityFigures.delete(id);
     }
   }
 
-  // ── camera ───────────────────────────────────────────────────────────────────
-  // Third-person orbit: the player stands at (tx,tz); the camera sits behind them
-  // along the mouse-controlled yaw, lifted by pitch. WASD is interpreted relative
-  // to this yaw by the caller, so "forward" always means "into the screen".
+  function animateFigure(fig, ent, now) {
+    const p = fig.userData.parts;
+    if (!p) return;
+    const phase = (ent.bob || 0);
+    const moving = Boolean(ent.moving);
+    const amt = fig.userData.swing = (fig.userData.swing || 0) + ((moving ? 1 : 0) - (fig.userData.swing || 0)) * 0.2;
+    const t = now / 1000;
+    if (ent.kind === "slime") {
+      const s = Math.sin(t * 5 + phase);
+      p.inner.scale.set(1 + s * 0.06, 1 - s * 0.08, 1 + s * 0.06);
+      p.inner.position.y = Math.max(0, Math.sin(t * 5 + phase)) * 0.14 * (moving ? 1 : 0.4);
+      return;
+    }
+    const w = Math.sin(t * 10.5 + phase) * amt;
+    if (ent.kind === "beast") {
+      p.legs[0].rotation.z = w * 0.7; p.legs[3].rotation.z = w * 0.7;
+      p.legs[1].rotation.z = -w * 0.7; p.legs[2].rotation.z = -w * 0.7;
+      p.inner.position.y = Math.abs(w) * 0.05;
+      p.head.rotation.z = Math.sin(t * 2 + phase) * 0.06;
+      return;
+    }
+    // Legs/arms swing around the hip/shoulder z-axis (the figure faces +x).
+    p.legL.rotation.z = w * 0.75;
+    p.legR.rotation.z = -w * 0.75;
+    p.armL.rotation.z = -w * 0.65;
+    p.armR.rotation.z = w * 0.65;
+    if (ent.attacking) p.armR.rotation.z = 1.6;
+    p.inner.position.y = Math.abs(w) * 0.06;
+    const breathe = 1 + Math.sin(t * 2.2 + phase) * 0.015 * (1 - amt);
+    p.torso.scale.set(1, breathe, 1);
+    p.head.position.y = 1.25 + (breathe - 1) * 0.6;
+  }
+
+  // ── ships ─────────────────────────────────────────────────────────────────────
+  function makeShip(s) {
+    const b = newBuffers();
+    const glow = newBuffers();
+    const hull = new T.Color(s.color || (s.nautical ? "#7a5230" : "#9aa6b8"));
+    const len = Math.max(4, s.length || (s.nautical ? 9 : 5));
+    const wid = Math.max(2, s.width || (s.nautical ? 3.4 : 3));
+    if (s.nautical) {
+      const deck = new T.Color("#b48a5a");
+      pushBox(b, 0, 0.35, 0, len, 0.7, wid, hull.clone().multiplyScalar(0.8), deck);
+      pushBox(b, len / 2 + 0.6, 0.45, 0, 1.4, 0.6, wid * 0.6, hull, deck);
+      pushBox(b, -len / 2 + 0.6, 1.0, 0, 1.6, 0.7, wid, hull, deck);
+      pushBox(b, 0.4, 3.0, 0, 0.22, 5.0, 0.22, _c.set("#5a3a20"), null);
+      pushBox(b, 0.4, 3.4, 0, 0.12, 3.2, wid * 1.15, _c.set("#f1ece0"), null, 0.95);
+    } else {
+      const trim = new T.Color(s.accent || "#5cc8ff");
+      pushBox(b, 0, 0.6, 0, len, 0.8, wid * 0.55, hull, hull.clone().offsetHSL(0, 0, 0.08));
+      pushBox(b, -0.3, 0.55, 0, len * 0.45, 0.25, wid * 1.5, hull.clone().multiplyScalar(0.85), null);
+      pushBox(b, len * 0.25, 1.15, 0, len * 0.3, 0.4, wid * 0.4, _c.set("#2b3b52"), null);
+      pushBox(glow, -len / 2 - 0.05, 0.6, 0, 0.12, 0.45, wid * 0.4, trim, null, 1);
+    }
+    const group = new T.Group();
+    const mesh = new T.Mesh(buffersToGeometry(b), matFigure);
+    mesh.castShadow = true;
+    group.add(mesh);
+    const gg = buffersToGeometry(glow);
+    if (gg) group.add(new T.Mesh(gg, matGlow));
+    return group;
+  }
+
+  function syncShips(ctx, now) {
+    const seen = new Set();
+    for (const s of ctx.ships || []) {
+      seen.add(s.id);
+      let m = shipModels.get(s.id);
+      if (!m || m.userData.sig !== s.hullClass) {
+        if (m) { fxGroup.remove(m); m.traverse((o) => o.geometry && o.geometry.dispose()); }
+        m = makeShip(s);
+        m.userData.sig = s.hullClass;
+        fxGroup.add(m);
+        shipModels.set(s.id, m);
+      }
+      const bob = s.nautical ? Math.sin(now / 700 + s.x) * 0.08 : 1.2 + Math.sin(now / 500) * 0.12;
+      m.position.set(s.x, (s.nautical ? WATER_SURFACE - 0.3 : heightAt(s.x, s.y)) + bob, s.y);
+      m.rotation.y = -(s.facing || 0);
+      if (s.nautical) m.rotation.x = Math.sin(now / 900 + s.y) * 0.03;
+    }
+    for (const [id, m] of shipModels) {
+      if (seen.has(id)) continue;
+      fxGroup.remove(m);
+      m.traverse((o) => o.geometry && o.geometry.dispose());
+      shipModels.delete(id);
+    }
+  }
+
+  // ── chests & ground loot ─────────────────────────────────────────────────────────
+  function syncProps(ctx, now) {
+    const seen = new Set();
+    for (const p of ctx.props || []) {
+      seen.add(p.id);
+      let m = propMeshes.get(p.id);
+      if (!m) {
+        const b = newBuffers();
+        if (p.kind === "chest") pushChestGeo(b, 0, 0, 0);
+        else pushBox(b, 0, 0.15, 0, 0.3, 0.3, 0.3, _c.set(p.color || "#ffd76a"), null, 1);
+        m = new T.Mesh(buffersToGeometry(b), p.kind === "chest" ? matFigure : matGlow);
+        m.castShadow = true;
+        propGroup.add(m);
+        propMeshes.set(p.id, m);
+      }
+      const y = heightAt(p.x, p.y);
+      m.position.set(p.x, y + (p.kind === "chest" ? 0 : 0.15 + Math.sin(now / 400 + p.x) * 0.08), p.y);
+      if (p.kind !== "chest") m.rotation.y = now / 700;
+    }
+    for (const [id, m] of propMeshes) {
+      if (seen.has(id)) continue;
+      propGroup.remove(m);
+      m.geometry.dispose();
+      propMeshes.delete(id);
+    }
+  }
+
+  // ── combat effects: arrows, fireballs, missiles as glowing voxels ─────────────────
+  function syncFx(ctx, now) {
+    for (const m of fxMeshes) { fxGroup.remove(m); }
+    fxMeshes.length = 0;
+    let i = 0;
+    for (const fx of ctx.fx || []) {
+      if (i++ > 60) break;
+      let m = fxPool[i];
+      if (!m) {
+        m = new T.Mesh(new T.BoxGeometry(1, 1, 1), new T.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }));
+        m.userData.ownMaterial = true;
+        fxPool[i] = m;
+      }
+      m.material.color.set(fx.color || "#ffd27a");
+      const s = fx.size || 0.18;
+      m.scale.set(fx.long ? s * 3 : s, s, s);
+      m.position.set(fx.x, heightAt(fx.x, fx.y) + 0.95, fx.y);
+      m.rotation.y = -(fx.facing || 0);
+      fxGroup.add(m);
+      fxMeshes.push(m);
+    }
+  }
+  const fxPool = [];
+
+  // ── camera ───────────────────────────────────────────────────────────────────────
+  // Third-person orbit around the player. yaw = 0 looks toward +y (south on the map);
+  // main.js starts at yaw = PI so the default view matches the 2D map (north is up).
+  const camSmooth = { x: 0, y: 0, z: 0, init: false };
   function updateCamera(ctx) {
     const tx = ctx.camX, tz = ctx.camY;
+    const ground = heightAt(tx, tz);
+    if (!camSmooth.init) { camSmooth.x = tx; camSmooth.y = ground; camSmooth.z = tz; camSmooth.init = true; }
+    camSmooth.x += (tx - camSmooth.x) * 0.35;
+    camSmooth.z += (tz - camSmooth.z) * 0.35;
+    camSmooth.y += (ground - camSmooth.y) * 0.12;
     const yaw = Number(ctx.yaw) || 0;
-    const pitch = Math.max(0.12, Math.min(1.35, Number(ctx.pitch) || 0.62));
-    const dist = Math.max(6, Math.min(26, Number(ctx.dist) || 12));
+    const pitch = Math.max(0.08, Math.min(1.35, Number(ctx.pitch) || 0.42));
+    const dist = Math.max(4, Math.min(30, Number(ctx.dist) || 11));
     const horiz = Math.cos(pitch) * dist;
-    camera.position.set(
-      tx - Math.sin(yaw) * horiz,
-      1.4 + Math.sin(pitch) * dist,
-      tz - Math.cos(yaw) * horiz
-    );
-    camera.lookAt(tx, 1.3, tz);
+    const lookY = camSmooth.y + 1.3;
+    camera.position.set(camSmooth.x - Math.sin(yaw) * horiz, lookY + Math.sin(pitch) * dist, camSmooth.z - Math.cos(yaw) * horiz);
+    // Never dip under the terrain behind the player.
+    const under = heightAt(camera.position.x, camera.position.z) + 0.6;
+    if (camera.position.y < under) camera.position.y = under;
+    camera.lookAt(camSmooth.x, lookY, camSmooth.z);
   }
 
-  // Keep the shadow frustum + sun glow anchored near the player so shadows stay
-  // crisp and the sun reads in the sky over the current area.
   function updateSun(ctx) {
-    if (!sun) return;
-    const tx = ctx.camX, tz = ctx.camY;
+    const tx = camSmooth.x, tz = camSmooth.z;
     sun.target.position.set(tx, 0, tz);
-    sun.position.set(tx + 60, 130, tz + 40);
+    sun.position.set(tx + sunDir.x * 160, sunDir.y * 160, tz + sunDir.z * 160);
     sun.target.updateMatrixWorld();
-    if (sunGlow) sunGlow.position.set(tx + 240, 180, tz + 160);
+    sky.position.copy(camera.position);
+    sky.material.uniforms.sunDir.value.copy(sunDir);
+    // God rays: the sun's position on screen; fades out as it leaves the frame or goes behind.
+    if (godRaysPass) {
+      const u = godRaysPass.material.uniforms;
+      _v.copy(camera.position).addScaledVector(sunDir, 1000).project(camera);
+      const behind = _v.z > 1;
+      const sx = _v.x * 0.5 + 0.5, sy = _v.y * 0.5 + 0.5;
+      const off = Math.max(0, Math.max(-sx, sx - 1, -sy, sy - 1));
+      const vis = behind ? 0 : Math.max(0, 1 - off * 1.6);
+      u.sunUv.value.set(sx, sy);
+      u.strength.value = themeCfg.rays * vis * 1.35;
+      u.aspect.value = camera.aspect;
+    }
   }
 
-  // ── public per-frame entry ────────────────────────────────────────────────────
-  let lastTheme = null;
+  // ── picking: screen point -> world tile coordinates on the terrain ───────────────
+  const _ray = new THREE.Raycaster();
+  const _ndc = new THREE.Vector2();
+  function screenToWorld(clientX, clientY) {
+    if (!ready || !canvasEl) return null;
+    const r = canvasEl.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    _ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    _ray.setFromCamera(_ndc, camera);
+    const o = _ray.ray.origin, d = _ray.ray.direction;
+    if (d.y > -1e-4) return null;
+    // Intersect the ground plane, then refine twice against the terrain height there.
+    let y = camSmooth.y;
+    let x = 0, z = 0;
+    for (let i = 0; i < 3; i++) {
+      const t = (y - o.y) / d.y;
+      x = o.x + d.x * t; z = o.z + d.z * t;
+      y = heightAt(x, z);
+    }
+    return { x, y: z };
+  }
+
+  function projectToScreen(wx, wy) {
+    if (!ready || !canvasEl) return null;
+    _v.set(wx, heightAt(wx, wy) + 1, wy).project(camera);
+    const r = canvasEl.getBoundingClientRect();
+    return { x: r.left + (_v.x * 0.5 + 0.5) * r.width, y: r.top + (-_v.y * 0.5 + 0.5) * r.height, visible: _v.z < 1 };
+  }
+
+  // ── public per-frame entry ────────────────────────────────────────────────────────
+  let lastFrameStats = { chunks: 0, queued: 0, entities: 0 };
   function frame(ctx) {
     if (!ready) return;
-    if (ctx.theme !== lastTheme) { applyTheme(ctx.theme); lastTheme = ctx.theme; }
-    syncTerrain(ctx);
+    const now = performance.now();
+    if (ctx.TILE) TILE = ctx.TILE;
+    if (ctx.chunkSize) chunkSize = ctx.chunkSize;
+    tileColorsFn = ctx.getTileColors || tileColorsFn;
+    getTileFn = ctx.getTile || getTileFn;
+    if (ctx.theme !== currentTheme) {
+      currentTheme = ctx.theme;
+      applyTheme(ctx.theme);
+      // Palettes differ per theme: rebuild what is loaded.
+      for (const key of chunkMeshes.keys()) enqueueChunk(key);
+    }
+    syncTerrain(ctx, 6);
     syncBuildings(ctx);
-    syncEntities(ctx);
+    syncEntities(ctx, now);
+    syncShips(ctx, now);
+    syncProps(ctx, now);
+    syncFx(ctx, now);
     updateCamera(ctx);
     updateSun(ctx);
-    if (composer) composer.render();
+    fadeOccluders(ctx.camX, ctx.camY);
+    updateClouds(camSmooth.x, camSmooth.z, now / 1000);
+    if (waterGroup) waterGroup.position.y = Math.sin(now / 900) * 0.025;
+    lastFrameStats = { chunks: [...chunkMeshes.values()].filter(Boolean).length, queued: buildQueue.length, entities: entityFigures.size };
+    trackFrameTime(now);
+    if (composer && quality >= 1) composer.render();
     else renderer.render(scene, camera);
   }
 
-  // Drop cached world geometry (used on world/portal change so stale chunks/
-  // buildings don't linger). Entities re-sync naturally next frame.
+  // Drop cached world geometry (world/portal change) so stale chunks don't linger.
   function clearWorld() {
-    for (const [, mesh] of chunkMeshes) { if (mesh) { terrainGroup.remove(mesh); disposeMesh(mesh); } }
+    for (const [, entry] of chunkMeshes) removeChunkMeshes(entry);
     chunkMeshes.clear();
-    for (const [, mesh] of buildingMeshes) { if (mesh) { buildingGroup.remove(mesh); disposeMesh(mesh); } }
+    chunkHeights.clear();
+    buildQueue.length = 0;
+    queued.clear();
+    for (const [, entry] of buildingMeshes) { buildingGroup.remove(entry.group); disposeObject(entry.group); }
     buildingMeshes.clear();
-    for (const [, fig] of entityFigures) { entityGroup.remove(fig); fig.traverse((o) => disposeMesh(o)); }
+    for (const [, fig] of entityFigures) { entityGroup.remove(fig); disposeFigure(fig); }
     entityFigures.clear();
+    for (const [, m] of shipModels) { fxGroup.remove(m); m.traverse((o) => o.geometry && o.geometry.dispose()); }
+    shipModels.clear();
+    for (const [, m] of propMeshes) { propGroup.remove(m); m.geometry.dispose(); }
+    propMeshes.clear();
+    camSmooth.init = false;
   }
 
   window.Render3D = {
@@ -536,6 +1573,11 @@ import * as THREE from "three";
     setSize,
     frame,
     clearWorld,
+    screenToWorld,
+    projectToScreen,
+    heightAt,
+    stats: () => ({ ...lastFrameStats, quality, frameMs: Math.round(frameEma), postprocessing: Boolean(composer) && quality >= 1, godRays: godRaysPass && godRaysPass.enabled ? godRaysPass.material.uniforms.strength.value : 0 }),
+    setQuality,
     isReady: () => ready
   };
 })();

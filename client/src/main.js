@@ -1042,7 +1042,7 @@ const state = {
   input: { up: false, down: false, left: false, right: false, engage: false, fire: false, repair: false, weaponMode: "laser" },
   inputSeq: 0,
   // 3D view: mouse-look orbit camera + camera-relative WASD intent.
-  cam3D: { yaw: 0, pitch: 0.62, dist: 12 },
+  cam3D: { yaw: Math.PI, pitch: 0.42, dist: 11 },
   move3D: { up: false, down: false, left: false, right: false },
   pointerLocked: false,
   camera: { x: 0, y: 0, rotation: 0 },
@@ -2929,6 +2929,7 @@ function applyCaravanSnapshot(snapshotCaravans) {
 function applyCombatEvent(event) {
   if (event.attackerId) {
     const attacker = state.players.get(event.attackerId);
+    if (attacker) attacker.lastAttackAt = performance.now();
     if (attacker && event.kind !== "projectile") {
       attacker.lastMeleeSwingAt = performance.now();
     }
@@ -5078,12 +5079,7 @@ function wireUi() {
     const self = state.players.get(state.selfId);
     if (!self?.isMod || !state.joined) return;
     event.preventDefault();
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    const cx = (event.clientX - rect.left) * scaleX;
-    const cy = (event.clientY - rect.top) * scaleY;
-    const world = screenPointToWorld(cx, cy);
+    const world = screenEventToWorld(event);
     const worldX = world.x;
     const worldY = world.y;
     send({ type: "modTeleport", x: worldX, y: worldY });
@@ -6365,6 +6361,10 @@ function screenPointToWorld(cx, cy) {
 }
 
 function screenEventToWorld(event) {
+  if (is3DActive() && globalThis.Render3D?.screenToWorld) {
+    const world = Render3D.screenToWorld(event.clientX, event.clientY);
+    if (world) return world;
+  }
   const rect = canvas.getBoundingClientRect();
   const scaleX = canvas.width / rect.width;
   const scaleY = canvas.height / rect.height;
@@ -7547,6 +7547,7 @@ function sendAttack() {
   if (self && isSciFiWorld() && (self.weaponKind === "sword" || self.weaponStyle === "saber")) {
     self.lastMeleeSwingAt = performance.now();
   }
+  if (self) self.lastAttackAt = performance.now();
   send(payload);
 }
 
@@ -7846,6 +7847,10 @@ function render3DSupported() {
   return Boolean(globalThis.Render3D && Render3D.isSupported());
 }
 
+// How far the 3D view reaches (tiles from the camera); matches render3d's 6-chunk build radius.
+const VIEW_3D_TILES = 6 * 16 + 8;
+const VIEW_3D_ENTITY_TILES = 60;
+
 function is3DActive() {
   return Boolean(state.render3D && globalThis.Render3D && Render3D.isReady());
 }
@@ -7874,7 +7879,6 @@ function set3DMode(on, persist = true) {
   } else {
     // Leaving 3D: drop look-lock and any camera-relative movement intent so the
     // 2D view doesn't inherit a stuck key, then clear the world input.
-    if (document.pointerLockElement === canvas3d) document.exitPointerLock?.();
     state.move3D.up = state.move3D.down = state.move3D.left = state.move3D.right = false;
     if (state.joined) clearMovementInput();
   }
@@ -7895,9 +7899,10 @@ function update3DMovement() {
   const yaw = state.cam3D.yaw;
   const fwd = (state.move3D.up ? 1 : 0) - (state.move3D.down ? 1 : 0);
   const strafe = (state.move3D.right ? 1 : 0) - (state.move3D.left ? 1 : 0);
-  // Camera forward on the ground plane is (sin yaw, cos yaw) in (worldX, worldY).
-  let vx = Math.sin(yaw) * fwd + Math.cos(yaw) * strafe;
-  let vy = Math.cos(yaw) * fwd - Math.sin(yaw) * strafe;
+  // Camera forward on the ground plane is (sin yaw, cos yaw) in (worldX, worldY); screen-right
+  // is (-cos yaw, sin yaw). (It used to be +cos/-sin, which swapped A and D.)
+  const vx = Math.sin(yaw) * fwd - Math.cos(yaw) * strafe;
+  const vy = Math.cos(yaw) * fwd + Math.sin(yaw) * strafe;
   const up = vy < -0.38;
   const down = vy > 0.38;
   const left = vx < -0.38;
@@ -7913,28 +7918,90 @@ function update3DMovement() {
   }
 }
 
-// Pointer-lock mouse-look: click the 3D view to capture the mouse, move to look,
-// scroll to zoom the orbit distance, Esc (browser default) releases.
+// 3D controls: drag with the right (or left) mouse button / one finger to orbit the camera,
+// scroll or pinch to zoom, Q/E-free so interact keeps working. A click that is not a drag is
+// handed to the normal world click handling (NPCs, chests, doors, players...), and the mouse
+// position over the terrain drives Space/F aiming exactly like the 2D view.
 function init3DControls() {
   if (!canvas3d) return;
-  canvas3d.addEventListener("pointerdown", () => {
-    if (is3DActive() && document.pointerLockElement !== canvas3d) {
-      canvas3d.requestPointerLock?.();
+  const drag = { active: false, id: null, x: 0, y: 0, moved: 0, button: 0 };
+  const pinch = new Map();
+  let pinchDist = 0;
+  const updatePointerWorld = (event) => {
+    if (!is3DActive() || !globalThis.Render3D?.screenToWorld) return;
+    const world = Render3D.screenToWorld(event.clientX, event.clientY);
+    if (world) {
+      state.lastPointerWorldX = world.x;
+      state.lastPointerWorldY = world.y;
     }
+  };
+  canvas3d.addEventListener("contextmenu", (event) => event.preventDefault());
+  canvas3d.addEventListener("pointerdown", (event) => {
+    if (!is3DActive()) return;
+    if (event.pointerType === "touch") {
+      pinch.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinch.size === 2) {
+        const [a, b] = [...pinch.values()];
+        pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+        drag.active = false;
+        return;
+      }
+    }
+    drag.active = true;
+    drag.id = event.pointerId;
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    drag.moved = 0;
+    drag.button = event.button;
+    canvas3d.setPointerCapture?.(event.pointerId);
+    updatePointerWorld(event);
   });
-  document.addEventListener("pointerlockchange", () => {
-    state.pointerLocked = document.pointerLockElement === canvas3d;
+  canvas3d.addEventListener("pointermove", (event) => {
+    if (!is3DActive()) return;
+    if (pinch.has(event.pointerId)) {
+      pinch.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinch.size === 2) {
+        const [a, b] = [...pinch.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinchDist > 0) state.cam3D.dist = Math.max(4, Math.min(30, state.cam3D.dist * (pinchDist / d)));
+        pinchDist = d;
+        return;
+      }
+    }
+    if (drag.active && event.pointerId === drag.id) {
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      drag.moved += Math.abs(dx) + Math.abs(dy);
+      if (drag.moved > 6 || drag.button === 2) {
+        const sens = event.pointerType === "touch" ? 0.008 : 0.006;
+        state.cam3D.yaw -= dx * sens;
+        state.cam3D.pitch = Math.max(0.08, Math.min(1.35, state.cam3D.pitch + dy * sens));
+      }
+      return;
+    }
+    updatePointerWorld(event);
   });
-  document.addEventListener("mousemove", (event) => {
-    if (!state.pointerLocked || !is3DActive()) return;
-    const sens = 0.0028;
-    state.cam3D.yaw -= (event.movementX || 0) * sens;
-    state.cam3D.pitch = Math.max(0.12, Math.min(1.35, state.cam3D.pitch + (event.movementY || 0) * sens));
-  });
+  const endDrag = (event, cancelled) => {
+    pinch.delete(event.pointerId);
+    if (pinch.size < 2) pinchDist = 0;
+    if (!drag.active || event.pointerId !== drag.id) return;
+    drag.active = false;
+    canvas3d.releasePointerCapture?.(event.pointerId);
+    if (cancelled || drag.moved > 6 || !is3DActive()) return;
+    // A plain click/tap: run the same world click handling the 2D canvas uses.
+    updatePointerWorld(event);
+    const init = { clientX: event.clientX, clientY: event.clientY, button: drag.button, buttons: 0, pointerType: event.pointerType, bubbles: true, cancelable: true };
+    canvas.dispatchEvent(new PointerEvent("pointerdown", init));
+    if (drag.button === 2) canvas.dispatchEvent(new MouseEvent("contextmenu", init));
+  };
+  canvas3d.addEventListener("pointerup", (event) => endDrag(event, false));
+  canvas3d.addEventListener("pointercancel", (event) => endDrag(event, true));
   canvas3d.addEventListener("wheel", (event) => {
     if (!is3DActive()) return;
     event.preventDefault();
-    state.cam3D.dist = Math.max(6, Math.min(26, state.cam3D.dist + Math.sign(event.deltaY) * 1.2));
+    state.cam3D.dist = Math.max(4, Math.min(30, state.cam3D.dist * (event.deltaY > 0 ? 1.1 : 0.9)));
   }, { passive: false });
 }
 
@@ -7943,17 +8010,21 @@ function toggle3DMode() {
   set3DMode(!state.render3D);
 }
 
+const BEAST_NAME_RE = /wolf|boar|bear|fox|rat|deer|rabbit|hound|beast|crab|spider|lizard|croc|panther|lion|tiger|stag|hog|warg|jackal|scorpion|beetle/;
 function entity3DKind(ent, isMob) {
   if (isMob) {
     const n = (ent.name || "").toLowerCase();
-    if (n.includes("slime")) return "slime";
+    if (/slime|ooze|blob|jelly/.test(n)) return "slime";
+    if (BEAST_NAME_RE.test(n)) return "beast";
   }
   return "humanoid";
 }
 
-function push3DEntities(out, map, isMob) {
+function push3DEntities(out, map, isMob, isNpc = false) {
+  const now = performance.now();
   for (const ent of map.values()) {
     if (!ent || ent.dead) continue;
+    if (!isMob && !isNpc && ent.ship?.boarded && !ent.ship.deckMode) continue; // flying/sailing solo: the ship is drawn instead
     const x = Number.isFinite(ent.renderX) ? ent.renderX : ent.x;
     const y = Number.isFinite(ent.renderY) ? ent.renderY : ent.y;
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -7968,7 +8039,14 @@ function push3DEntities(out, map, isMob) {
       accent: isMob ? (ent.accent || ent.primary || "#d8d8d8") : (ent.weaponColor || ent.torsoColor || "#d8d8d8"),
       skin: isMob ? "#dfeede" : (ent.skinColor || "#e8b98a"),
       scale: Number(ent.sizeScale) || 1,
-      bob: (Math.round(x * 7 + y * 13) % 628) / 100
+      bob: (Math.round(x * 7 + y * 13) % 628) / 100,
+      label: isMob ? (ent.name ? `${ent.name}${Number.isFinite(ent.level) ? ` · ${ent.level}` : ""}` : null) : (ent.name || null),
+      labelColor: isMob ? "#ffb3a8" : isNpc ? "#ffe08a" : ent.id === state.selfId ? "#bfe6ff" : "#ffffff",
+      hostile: isMob,
+      hp: Number(ent.hp),
+      maxHp: Number(ent.maxHp),
+      self: !isMob && !isNpc && ent.id === state.selfId,
+      attacking: !isMob && !isNpc && Number.isFinite(ent.lastAttackAt) && now - ent.lastAttackAt < 220
     });
   }
 }
@@ -7978,8 +8056,42 @@ function render3DFrame() {
   update3DMovement();
   const entities = [];
   push3DEntities(entities, state.players, false);
-  push3DEntities(entities, state.npcs, false);
+  push3DEntities(entities, state.npcs, false, true);
   push3DEntities(entities, state.mobs, true);
+  // Ships: every boarded ship once (owners' snapshots carry them).
+  const ships = [];
+  const seenShips = new Set();
+  for (const p of state.players.values()) {
+    const ship = p?.ship;
+    if (!ship?.boarded || seenShips.has(ship.id || p.id)) continue;
+    seenShips.add(ship.id || p.id);
+    const c = shipCenter(ship, p);
+    if (!Number.isFinite(c.x) || !Number.isFinite(c.y)) continue;
+    ships.push({ id: `${p.id}:${ship.id || "ship"}`, x: c.x, y: c.y, facing: shipRenderFacing(ship), hullClass: ship.hullClass || "skiff", nautical: isNauticalHull(ship.hullClass), color: ship.color || null });
+  }
+  const props = [];
+  for (const chest of state.chests) {
+    if (!chest || chest.opened) continue;
+    props.push({ id: `c:${chest.id}`, kind: "chest", x: chest.x, y: chest.y });
+  }
+  for (const g of state.groundItems) {
+    if (!g) continue;
+    props.push({ id: `g:${g.id}`, kind: "loot", x: g.x, y: g.y, color: g.item?.color || g.color || "#ffd76a" });
+  }
+  const fx = [];
+  const nowFx = performance.now();
+  for (const f of state.combatFx) {
+    if (f.kind !== "projectile") continue;
+    const pct = Math.min(1, (nowFx - f.createdAt) / f.ttl * 1.25);
+    const ex = Number.isFinite(f.endX) ? f.endX : f.x + Math.cos(f.facing || 0) * (f.range || 6);
+    const ey = Number.isFinite(f.endY) ? f.endY : f.y + Math.sin(f.facing || 0) * (f.range || 6);
+    const fire = f.projectileKind === "fireball";
+    fx.push({ x: f.x + (ex - f.x) * pct, y: f.y + (ey - f.y) * pct, facing: Math.atan2(ey - f.y, ex - f.x), color: fire ? "#ff8a2a" : f.projectileKind === "arrow" ? "#e9d8b0" : "#7cf0ff", size: fire ? 0.34 : 0.12, long: !fire });
+  }
+  const buildings = [];
+  for (const b of state.buildings.values()) {
+    buildings.push({ x: b.x, y: b.y, w: b.w, h: b.h, type: b.type, doorCenterX: southDoorAnchorWorldClient(b) });
+  }
   // Centre the 3D camera on the player (falls back to the smoothed 2D camera).
   const camX = self && Number.isFinite(self.renderX) ? self.renderX : state.camera.x / TILE_SIZE;
   const camY = self && Number.isFinite(self.renderY) ? self.renderY : state.camera.y / TILE_SIZE;
@@ -7993,9 +8105,13 @@ function render3DFrame() {
     TILE,
     chunkSize: CHUNK_SIZE,
     getTileColors,
+    getTile,
     chunks: state.chunks.values(),
-    buildings: state.buildings.values(),
-    entities
+    buildings,
+    entities,
+    ships,
+    props,
+    fx
   });
 }
 
@@ -8106,8 +8222,9 @@ function sendViewUpdate() {
     view: {
       x: state.camera.x / TILE_SIZE,
       y: state.camera.y / TILE_SIZE,
-      halfW: canvas.width / TILE_SIZE / 2 / getEffectiveWorldZoom(),
-      halfH: canvas.height / TILE_SIZE / 2 / getEffectiveWorldZoom()
+      // Entities only need to reach the fog line; a 120-tile view made every server tick slow.
+      halfW: is3DActive() ? VIEW_3D_ENTITY_TILES : canvas.width / TILE_SIZE / 2 / getEffectiveWorldZoom(),
+      halfH: is3DActive() ? VIEW_3D_ENTITY_TILES : canvas.height / TILE_SIZE / 2 / getEffectiveWorldZoom()
     }
   });
 }
@@ -9311,8 +9428,8 @@ function requestVisibleChunks() {
   }
 
   const zoom = getEffectiveWorldZoom(state.players.get(state.selfId));
-  const widthTiles = Math.ceil(canvas.width / (TILE_SIZE * zoom));
-  const heightTiles = Math.ceil(canvas.height / (TILE_SIZE * zoom));
+  const widthTiles = is3DActive() ? VIEW_3D_TILES * 2 : Math.ceil(canvas.width / (TILE_SIZE * zoom));
+  const heightTiles = is3DActive() ? VIEW_3D_TILES * 2 : Math.ceil(canvas.height / (TILE_SIZE * zoom));
   const centerTileX = Math.floor(state.camera.x / TILE_SIZE);
   const centerTileY = Math.floor(state.camera.y / TILE_SIZE);
   const padChunks = isNauticalWorld() ? 5 : 1;
