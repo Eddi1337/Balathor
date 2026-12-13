@@ -952,3 +952,44 @@ test("3D at a boat's helm: W still casts off and sails whichever way the camera 
     assert.deepEqual(page.errors(), [], "no console errors");
   });
 });
+
+test("monkey in 3D: random keys, clicks, camera drags, zoom, 2D/3D toggles and teleports cause no errors", { skip }, async () => {
+  let r = 11;
+  const rnd = () => ((r = (r * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const spots = [[4, 6], [60, 60], [1925, 8], [1878, 18], [-43820, -100], [-38, 132], [22000, 22020], [28, -140]];
+  const keys = [["w", "KeyW"], ["a", "KeyA"], ["s", "KeyS"], ["d", "KeyD"], ["e", "KeyE"], ["f", "KeyF"], ["b", "KeyB"], ["t", "KeyT"], ["m", "KeyM"], ["1", "Digit1"], ["Escape", "Escape"], [" ", "Space"], ["v", "KeyV"]];
+  await withGame(async ({ page, server }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); true`);
+    try {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 22000) {
+        const roll = rnd();
+        const x = 100 + Math.floor(rnd() * 1080), y = 80 + Math.floor(rnd() * 560);
+        if (roll < 0.07) {
+          const [tx, ty] = spots[Math.floor(rnd() * spots.length)];
+          await page.eval(`send({ type: "modTeleport", x: ${tx}, y: ${ty} }); true`);
+          await delay(400);
+        } else if (roll < 0.6) {
+          const [k, c] = keys[Math.floor(rnd() * keys.length)];
+          await page.holdKey(k, 40 + Math.floor(rnd() * 300), c);
+        } else if (roll < 0.75) {
+          const button = rnd() < 0.5 ? "right" : "left";
+          await page.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, buttons: button === "right" ? 2 : 1, clickCount: 1 });
+          for (let i = 1; i <= 4; i += 1) await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + i * 25, y: y + i * 8, button, buttons: button === "right" ? 2 : 1 });
+          await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: x + 100, y: y + 32, button, buttons: 0, clickCount: 1 });
+        } else if (roll < 0.85) {
+          await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: rnd() < 0.5 ? 120 : -120 });
+        } else {
+          for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+        }
+        assert.equal(await page.eval(`state.joined`), true, "still in the game");
+      }
+    } finally {
+      await page.eval(`Render3D.setQuality(3, false); true`).catch(() => {});
+    }
+    assert.deepEqual([...new Set(page.errors())], [], "no console errors");
+    if (server?.errors) assert.deepEqual([...new Set(server.errors())], [], "no server errors");
+  }, { desktop: true });
+});
