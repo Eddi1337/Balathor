@@ -66,6 +66,25 @@ test("the ship flies under player control", async () => {
   });
 });
 
+test("pilots fly with the movement keys alone: W at the dock takes off without Space", async () => {
+  await withServer(async (server) => {
+    const bot = await new GameBot(server.url).createCharacter();
+    await boardStarterShip(bot);
+    assert.equal(bot.self.ship.stationRole, "pilot", "boarding the starter ship seats you at the controls");
+    const start = { x: bot.self.ship.worldX, y: bot.self.ship.worldY };
+    bot.setKeys({ up: true });
+    for (let i = 0; i < 15; i += 1) {
+      await delay(100);
+      bot.send({ type: "input", keys: bot.keys });
+    }
+    bot.stop();
+    await delay(300);
+    const moved = Math.hypot(bot.self.ship.worldX - start.x, bot.self.ship.worldY - start.y);
+    assert.ok(moved > 3, `W alone flies the ship (${moved.toFixed(1)} tiles)`);
+    bot.close();
+  });
+});
+
 test("every planet can be visited and left again", async () => {
   await withServer(async (server) => {
     const bot = await new GameBot(server.url).createCharacter();

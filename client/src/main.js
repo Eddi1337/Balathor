@@ -3294,11 +3294,16 @@ function predictLocalPlayer(player, dt) {
           player.ship.facing = player.facing;
         }
       }
-      const thrusting = nauticalPilot ? Boolean(state.input.up || state.input.engage) : Boolean(state.input.engage);
+      // Matches the server: in free flight WASD flies that way, Space thrusts along the heading.
+      const thrusting = nauticalPilot
+        ? Boolean(state.input.up || state.input.engage)
+        : Boolean(state.input.engage || state.input.up || state.input.down || state.input.left || state.input.right);
       if (thrusting) {
         const vx = Math.cos(player.facing) * speed * dt;
         const vy = Math.sin(player.facing) * speed * dt;
-        const center = shipCenter(player.ship, player);
+        // Predict from the ship's real position, not the smoothed draw position (which this code
+        // never advanced, so the predicted hull position went stale until the next snapshot).
+        const center = shipCenterRaw(player.ship, player);
         const radius = clientShipCollisionRadius(player.ship);
         const beforeX = center.x;
         const beforeY = center.y;
@@ -3316,6 +3321,10 @@ function predictLocalPlayer(player, dt) {
         player.renderY += travelY;
         player.ship.worldX = shipX;
         player.ship.worldY = shipY;
+        if (Number.isFinite(Number(player.ship.renderWorldX)) && Number.isFinite(Number(player.ship.renderWorldY))) {
+          player.ship.renderWorldX = Number(player.ship.renderWorldX) + travelX;
+          player.ship.renderWorldY = Number(player.ship.renderWorldY) + travelY;
+        }
         if (travelX !== 0 || travelY !== 0) {
           const travelAngle = Math.atan2(travelY, travelX);
           if (!nauticalPilot) {
@@ -3387,8 +3396,9 @@ function predictLocalPlayer(player, dt) {
     if (aimLength > 0) {
       player.facing = Math.atan2(dy, dx);
     }
-    // Engage thrusts forward in the facing direction
-    if (state.input.engage) {
+    // WASD flies that way; Engage thrusts forward in the facing direction (matches the server).
+    const thrustingFree = Boolean(state.input.engage) || aimLength > 0;
+    if (thrustingFree) {
       let vx = Math.cos(player.facing) * speed * dt;
       let vy = Math.sin(player.facing) * speed * dt;
       const radius = clientShipCollisionRadius(player.ship);
@@ -3408,7 +3418,7 @@ function predictLocalPlayer(player, dt) {
         player.facing = Math.atan2(travelY, travelX);
       }
     }
-    player.renderMoving = Boolean(state.input.engage);
+    player.renderMoving = thrustingFree;
     return true;
   }
 

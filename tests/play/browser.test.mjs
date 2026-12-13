@@ -772,3 +772,50 @@ test("chat: Enter on the Friends tab goes back to Messages and a whisper arrives
     }
   }, { desktop: true });
 });
+
+test("big ship: walk to the helm, press E, and W flies it with the pilot still at the helm", { skip }, async () => {
+  const { createRequire } = await import("node:module");
+  const world = createRequire(import.meta.url)("../../server/src/world.js");
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    // Buy the Titan Freighter (a walkable deck with a separate pilot seat) at the Nova Shipyard terminal.
+    await page.eval(`send({ type: "modTeleport", x: 1902.7, y: -13.2 }); true`);
+    await delay(1200);
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`state.shop?.name === "Nova Shipyard"`, { label: "shipyard open", timeout: 4000 });
+    await page.eval(`send({ type: "shopBuy", templateId: "titan_freighter" }); true`);
+    await page.waitFor(`state.players.get(state.selfId).ship?.hullClass === "freighter"`, { label: "freighter is the active ship", timeout: 4000 });
+    await page.holdKey("Escape", 60, "Escape");
+    const port = world.sciFiDockPortById(await page.eval(`state.players.get(state.selfId).ship.dockPortId`));
+    await page.eval(`send({ type: "modTeleport", x: ${port.terminalX}, y: ${port.terminalY + 1.2} }); true`);
+    await delay(1500);
+    await page.holdKey("e", 100, "KeyE");
+    await page.waitFor(`state.players.get(state.selfId).ship?.boarded && state.players.get(state.selfId).ship.deckMode`, { label: "on the freighter's deck", timeout: 5000 });
+    const seat = await page.eval(`(() => { const p = state.players.get(state.selfId); const c = shipCenter(p.ship, p); const s = getShipLayout(p.ship).stations.find((s) => s.role === "pilot"); return { x: c.x + s.x, y: c.y + s.y }; })()`);
+    for (let i = 0; i < 40; i += 1) {
+      const p = await page.eval(`(({ renderX, renderY }) => ({ x: renderX, y: renderY }))(state.players.get(state.selfId))`);
+      const dx = seat.x - p.x, dy = seat.y - p.y;
+      if (Math.hypot(dx, dy) < 0.8) break;
+      const [key, code] = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? ["d", "KeyD"] : ["a", "KeyA"]) : (dy > 0 ? ["s", "KeyS"] : ["w", "KeyW"]);
+      await page.holdKey(key, Math.min(400, 60 + 150 * Math.max(Math.abs(dx), Math.abs(dy))), code);
+    }
+    await page.holdKey("e", 80, "KeyE");
+    await page.waitFor(`state.players.get(state.selfId).ship?.stationRole === "pilot"`, { label: "seated at the helm", timeout: 3000 });
+    const before = await page.eval(`({ x: state.players.get(state.selfId).ship.worldX, y: state.players.get(state.selfId).ship.worldY })`);
+    // Sample what is drawn while flying: the pilot sprite against the drawn hull.
+    let worstGap = 0;
+    const gapNow = () => page.eval(`(() => { const p = state.players.get(state.selfId); const c = shipCenter(p.ship, p); return Math.hypot(p.renderX - c.x, p.renderY - c.y); })()`);
+    const restGap = await gapNow();
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 });
+    for (let i = 0; i < 12; i += 1) {
+      await delay(250);
+      worstGap = Math.max(worstGap, await gapNow());
+    }
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 });
+    const after = await page.eval(`({ x: state.players.get(state.selfId).ship.worldX, y: state.players.get(state.selfId).ship.worldY })`);
+    const moved = Math.hypot(after.x - before.x, after.y - before.y);
+    assert.ok(moved > 8, `W flies the freighter (${moved.toFixed(1)} tiles)`);
+    assert.ok(worstGap < restGap + 3, `the pilot stays at the helm on screen (gap ${worstGap.toFixed(1)} tiles, ${restGap.toFixed(1)} at rest)`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});

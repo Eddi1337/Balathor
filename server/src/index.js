@@ -5832,7 +5832,10 @@ function simulate() {
           ship.facing = client.player.facing;
         }
       }
-      const thrusting = Boolean(input.engage);
+      // WASD flies the ship that way; Space thrusts along the current heading. WASD used to only
+      // turn the ship, so a pilot pressing W at the dock saw nothing move and thought the
+      // controls were broken.
+      const thrusting = Boolean(input.engage) || aimLength > 0;
       if (thrusting && !shipWarping) {
         const sp = getPlayerSpeed(client.player);
         const vx = Math.cos(client.player.facing) * sp * dt;
