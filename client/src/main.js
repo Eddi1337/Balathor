@@ -5222,6 +5222,9 @@ function updateInput(event, pressed) {
     if (state.move3D[key] !== pressed) {
       state.move3D[key] = pressed;
       if (pressed && homeCastTimer) cancelHomeCast();
+      // Send now rather than on the next rendered frame: on a slow GPU a quick tap could
+      // start and end between two frames and never reach the server.
+      update3DMovement();
     }
     return;
   }

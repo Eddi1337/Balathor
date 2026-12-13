@@ -210,9 +210,43 @@ import * as THREE from "three";
   }
 
   // Shared materials (one per role; meshes share them so draw state stays cheap).
-  let matTerrain = null, matWater = null, matGlow = null, matFigure = null, matCloud = null;
+  let matTerrain = null, matWater = null, matGlow = null, matFigure = null, matCloud = null, matTall = null;
+  // Trees, rocks and walls: fragments between the camera and the player are dithered away so
+  // a forest canopy never hides you (their shadows stay, the shadow pass uses its own material).
+  const cutoutUniforms = { uCam: { value: new THREE.Vector3() }, uPlayer: { value: new THREE.Vector3() }, uCutRadius: { value: 2.4 } };
   function makeMaterials() {
     matTerrain = new T.MeshLambertMaterial({ vertexColors: true });
+    matTall = new T.MeshLambertMaterial({ vertexColors: true });
+    matTall.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, cutoutUniforms);
+      shader.vertexShader = "varying vec3 vCutWorld;\n" + shader.vertexShader.replace(
+        "#include <project_vertex>",
+        "#include <project_vertex>\n  vCutWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"
+      );
+      shader.fragmentShader = "uniform vec3 uCam; uniform vec3 uPlayer; uniform float uCutRadius; varying vec3 vCutWorld;\n" + shader.fragmentShader.replace(
+        "#include <clipping_planes_fragment>",
+        `#include <clipping_planes_fragment>
+        {
+          vec3 seg = uPlayer - uCam;
+          float L = length(seg);
+          vec3 dir = seg / max(L, 0.001);
+          float t = dot(vCutWorld - uCam, dir);
+          if (t > 0.0 && t < L - 0.7) {
+            float d = length(vCutWorld - (uCam + dir * t));
+            float r = uCutRadius * clamp(t / L + 0.35, 0.0, 1.0);
+            if (d < r) {
+              vec2 a = floor(gl_FragCoord.xy);
+              vec2 h1 = floor(a * 0.5);
+              float b2a = fract(dot(a, vec2(0.5, a.y * 0.75)));
+              float b2b = fract(dot(h1, vec2(0.5, h1.y * 0.75)));
+              float n = b2b * 0.25 + b2a; // ordered 4x4 dither
+              n = fract(n);
+              if (n > (d / r) * (d / r)) discard;
+            }
+          }
+        }`
+      );
+    };
     matWater = new T.MeshPhongMaterial({ color: 0x3aa2d6, transparent: true, opacity: 0.74, shininess: 110, specular: 0xbfe6ff, depthWrite: false });
     matGlow = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     matGlow.color.setScalar(2.4); // glows run hot so the bloom pass picks them up
@@ -607,6 +641,7 @@ import * as THREE from "three";
     const { heights, tileGrid, B } = computeChunkHeights(chunk);
     const local = new Float32Array(CS * CS);
     const terrain = newBuffers();
+    const tall = newBuffers();
     const water = newBuffers();
     const glow = newBuffers();
     const minX = chunk.cx * CS, minY = chunk.cy * CS;
@@ -661,15 +696,15 @@ import * as THREE from "three";
         if (tile === TILE.WATER) {
           pushQuad(water, [wx, WATER_SURFACE, wz], [wx, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz], top);
         } else if (tile === TILE.TREE || tile === TILE.HOME_TREE) {
-          pushTree(terrain, wx + 0.5, h, wz + 0.5, pal, wx, wz);
+          pushTree(tall, wx + 0.5, h, wz + 0.5, pal, wx, wz);
         } else if (tile === TILE.STONE) {
-          pushRock(terrain, wx + 0.5, h, wz + 0.5, pal, wx, wz);
+          pushRock(tall, wx + 0.5, h, wz + 0.5, pal, wx, wz);
         } else if (tile === TILE.FLOWERS) {
           pushFlowers(terrain, wx, h, wz, pal);
         } else if (tile === TILE.GRASS || tile === TILE.DARK_GRASS) {
           if (hash2(wx * 7, wz * 11) < 0.16) pushTuft(terrain, wx, h, wz, top);
         } else if (tile === TILE.WALL || tile === TILE.HULL || tile === TILE.WINDOW) {
-          pushWall(terrain, glow, wx, h, wz, tile, pal);
+          pushWall(tall, glow, wx, h, wz, tile, pal);
         } else if (tile === TILE.LAVA || tile === TILE.ENERGY || tile === TILE.PORTAL) {
           _c.set(pal[1] || pal[0]);
           const gy = h + 0.02;
@@ -705,7 +740,7 @@ import * as THREE from "three";
       m.receiveShadow = shadows;
       return m;
     };
-    return { terrain: make(terrain, matTerrain, true), water: make(water, matWater, false), glow: make(glow, matGlow, false), heights: local };
+    return { terrain: make(terrain, matTerrain, true), tall: make(tall, matTall, true), water: make(water, matWater, false), glow: make(glow, matGlow, false), heights: local };
   }
 
   // Cube World trees: a stout trunk under a cluster of leaf blocks, or a stepped pine.
@@ -843,6 +878,7 @@ import * as THREE from "three";
       const built = buildChunk(chunk);
       removeChunkMeshes(chunkMeshes.get(key));
       if (built.terrain) terrainGroup.add(built.terrain);
+      if (built.tall) terrainGroup.add(built.tall);
       if (built.water) waterGroup.add(built.water);
       if (built.glow) glowGroup.add(built.glow);
       chunkMeshes.set(key, built);
@@ -852,7 +888,7 @@ import * as THREE from "three";
 
   function removeChunkMeshes(entry) {
     if (!entry) return;
-    for (const k of ["terrain", "water", "glow"]) {
+    for (const k of ["terrain", "tall", "water", "glow"]) {
       const m = entry[k];
       if (!m) continue;
       m.parent?.remove(m);
@@ -1510,9 +1546,9 @@ import * as THREE from "three";
     return { x, y: z };
   }
 
-  function projectToScreen(wx, wy) {
+  function projectToScreen(wx, wy, lift = 1) {
     if (!ready || !canvasEl) return null;
-    _v.set(wx, heightAt(wx, wy) + 1, wy).project(camera);
+    _v.set(wx, heightAt(wx, wy) + lift, wy).project(camera);
     const r = canvasEl.getBoundingClientRect();
     return { x: r.left + (_v.x * 0.5 + 0.5) * r.width, y: r.top + (-_v.y * 0.5 + 0.5) * r.height, visible: _v.z < 1 };
   }
@@ -1539,6 +1575,8 @@ import * as THREE from "three";
     syncProps(ctx, now);
     syncFx(ctx, now);
     updateCamera(ctx);
+    cutoutUniforms.uCam.value.copy(camera.position);
+    cutoutUniforms.uPlayer.value.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 1.0, ctx.camY);
     updateSun(ctx);
     fadeOccluders(ctx.camX, ctx.camY);
     updateClouds(camSmooth.x, camSmooth.z, now / 1000);

@@ -819,3 +819,33 @@ test("big ship: walk to the helm, press E, and W flies it with the pilot still a
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("3D view: renders, D moves right on screen, a click reaches the world, and teleports still work", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return; // no WebGL in this browser
+    await page.eval(`send({ type: "modTeleport", x: 4, y: 6 }); true`); // open ground (spawn hugs the obelisk)
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 4, state.players.get(state.selfId).y - 6) < 1`, { label: "on open ground" });
+    await page.eval(`set3DMode(true); true`);
+    await page.waitFor(`is3DActive() && Render3D.stats().chunks > 4`, { label: "3D terrain built", timeout: 20000 });
+    // D is camera-relative: with the default camera it moves the character right on screen.
+    const before = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
+    const sx0 = await page.eval(`Render3D.projectToScreen(${before.x}, ${before.y}).x`);
+    await page.holdKey("d", 700, "KeyD");
+    // Software WebGL renders slowly here, so give the snapshot a moment to land.
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${before.x}, state.players.get(state.selfId).y - ${before.y}) > 1`, { label: "D moves the character", timeout: 6000 });
+    await delay(300);
+    const after = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
+    const sx1 = await page.eval(`Render3D.projectToScreen(${after.x}, ${after.y}).x`);
+    assert.ok(Math.hypot(after.x - before.x, after.y - before.y) > 1, "the character moved");
+    assert.ok(sx1 - sx0 > 40, `D moved the character right on screen (${(sx1 - sx0).toFixed(0)} px)`);
+    // The mouse over the terrain picks the tile under it (used for clicks and Space/F aiming).
+    const p = await page.eval(`Render3D.projectToScreen(${after.x + 3}, ${after.y}, 0)`);
+    const picked = await page.eval(`Render3D.screenToWorld(${p.x}, ${p.y})`);
+    assert.ok(picked && Math.hypot(picked.x - (after.x + 3), picked.y - after.y) < 1.5, `terrain pick lands near the point (${JSON.stringify(picked)})`);
+    // Teleporting in 3D keeps working (the server is not swamped by the wider view).
+    await page.eval(`send({ type: "modTeleport", x: 28, y: -140 }); true`);
+    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 28, state.players.get(state.selfId).y + 140) < 2`, { label: "teleported in 3D", timeout: 8000 });
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
