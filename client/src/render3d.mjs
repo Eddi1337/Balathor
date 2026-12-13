@@ -43,6 +43,7 @@ import * as THREE from "three";
   let sun = null;
   let hemi = null;
   let torch = null; // warm light that follows the player in dark worlds
+  let fill = null;  // soft shadowless light from the side of the sky opposite the sun
   let composer = null;
   let godRaysPass = null;
   let bloomPass = null;
@@ -332,10 +333,14 @@ import * as THREE from "three";
     sc.near = 1; sc.far = 400; sc.left = -55; sc.right = 55; sc.top = 55; sc.bottom = -55;
     sc.updateProjectionMatrix();
     scene.add(sun, sun.target);
+    // The sun sits in the northern sky (so its god rays are in the default view), which leaves
+    // every face turned to the camera in shade. A soft fill from the other side lifts them.
+    fill = new T.DirectionalLight(0xdfe9ff, 0);
+    scene.add(fill, fill.target);
 
     sky = makeSky();
     scene.add(sky);
-    torch = new T.PointLight(0xffb36b, 0, 16, 1.4);
+    torch = new T.PointLight(0xffb36b, 0, 24, 1.05);
     scene.add(torch);
 
     terrainGroup = new T.Group();
@@ -579,7 +584,7 @@ import * as THREE from "three";
     nautical: { zenith: 0x2f86d8, horizon: 0xd6f0ff, ground: 0x2a7fb0, fog: [48, 104], sun: 2.5, hemi: 1.15, rays: 1.0, stars: 0, clouds: true, cycle: true, cubeWorld: true },
     alien:    { zenith: 0x2a1446, horizon: 0x8a4fb0, ground: 0x2b3a2e, fog: [36, 96], sun: 1.6, hemi: 0.7, rays: 0.7, stars: 0.6, clouds: false },
     "sci-fi": { zenith: 0x03040a, horizon: 0x162034, ground: 0x10161f, fog: [36, 96], sun: 1.0, hemi: 0.65, rays: 0, stars: 1.0, clouds: false, torch: 12 },
-    dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [22, 70], sun: 0.6, hemi: 0.85, rays: 0, stars: 0, clouds: false, torch: 34 }
+    dungeon:  { zenith: 0x020203, horizon: 0x0c0a08, ground: 0x0b0908, fog: [22, 70], sun: 0.6, hemi: 0.85, rays: 0, stars: 0, clouds: false, torch: 20 }
   };
   let themeCfg = THEMES.fantasy;
   function applyTheme(theme) {
@@ -924,14 +929,21 @@ import * as THREE from "three";
     pushBox(b, x, h + 0.5, z, 0.48, 0.2, 0.48, base, light);
   }
 
+  // Boulders: low stepped stones, light grey with a lighter top (Cube World rocks), not pillars.
+  const CW_ROCK = new THREE.Color("#a3a8ad");
   function pushRock(b, x, h, z, pal, wx, wz) {
     const r = hash2(wx * 5, wz * 9);
-    const base = _c.set(pal[0]).lerp(ROCK, 0.3);
-    jitter(base, wx, wz, 0.16);
-    const topc = base.clone().offsetHSL(0, 0, 0.08);
-    const tall = 0.9 + r * 1.6;
-    pushBox(b, x, h + tall / 2, z, 1.0, tall, 1.0, base, topc);
-    if (r > 0.45) pushBox(b, x + (r - 0.5) * 0.4, h + tall + 0.25, z - 0.1, 0.62, 0.5, 0.62, base.clone().multiplyScalar(0.92), topc);
+    const base = themeCfg.cubeWorld ? new T.Color().copy(CW_ROCK).lerp(_c.set(pal[0]), 0.25) : new T.Color().set(pal[0]).lerp(ROCK, 0.3);
+    jitter(base, wx, wz, 0.12);
+    const topc = base.clone().offsetHSL(0, 0, 0.09);
+    const side = base.clone().multiplyScalar(0.92);
+    const tall = 0.55 + r * 0.7;
+    const ox = (hash2(wx, wz * 3) - 0.5) * 0.2, oz = (hash2(wx * 3, wz) - 0.5) * 0.2;
+    pushBox(b, x + ox, h + tall * 0.35, z + oz, 0.98, tall * 0.7, 0.92, side, topc, 0.75);
+    pushBox(b, x + ox * 0.5 + 0.05, h + tall * 0.7 + 0.12, z + oz * 0.5, 0.74, tall * 0.4, 0.7, base, topc, 0.85);
+    if (r > 0.55) pushBox(b, x + ox - 0.08, h + tall + 0.22, z + oz + 0.05, 0.42, 0.26, 0.42, base, topc, 0.9);
+    // A pebble or two at the foot.
+    if (r < 0.5) pushBox(b, x + 0.42, h + 0.1, z + 0.36, 0.26, 0.2, 0.24, side, topc, 0.8);
   }
 
   function pushFlowers(b, wx, h, wz, pal) {
@@ -1781,6 +1793,11 @@ import * as THREE from "three";
     sun.target.position.set(tx, 0, tz);
     sun.position.set(tx + sunDir.x * 160, sunDir.y * 160, tz + sunDir.z * 160);
     sun.target.updateMatrixWorld();
+    fill.intensity = sun.intensity * 0.4;
+    fill.color.copy(sun.color).lerp(_c.setHex(0xdfe9ff), 0.6);
+    fill.target.position.set(tx, 0, tz);
+    fill.position.set(tx - sunDir.x * 100, 60, tz - sunDir.z * 100);
+    fill.target.updateMatrixWorld();
     sky.position.copy(camera.position);
     sky.material.uniforms.sunDir.value.copy(sunDir);
     // God rays: the sun's position on screen; fades out as it leaves the frame or goes behind.
@@ -1859,7 +1876,13 @@ import * as THREE from "three";
     cutoutUniforms.uCam.value.copy(camera.position);
     cutoutUniforms.uPlayer.value.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 1.0, ctx.camY);
     updateSun(ctx);
-    if (torch.intensity > 0) torch.position.set(ctx.camX, heightAt(ctx.camX, ctx.camY) + 3.6, ctx.camY);
+    if (torch.intensity > 0) {
+      // A little toward the camera, so it lights the side of you (and the ground) you can see
+      // instead of blowing out the top of your head.
+      const dx = camera.position.x - ctx.camX, dz = camera.position.z - ctx.camY;
+      const dl = Math.hypot(dx, dz) || 1;
+      torch.position.set(ctx.camX + (dx / dl) * 2.2, heightAt(ctx.camX, ctx.camY) + 2.8, ctx.camY + (dz / dl) * 2.2);
+    }
     fadeOccluders(ctx.camX, ctx.camY);
     updateClouds(camSmooth.x, camSmooth.z, now / 1000);
     if (waterGroup) waterGroup.position.y = Math.sin(now / 900) * 0.025;
