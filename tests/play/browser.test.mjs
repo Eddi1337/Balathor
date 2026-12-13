@@ -826,25 +826,44 @@ test("3D view: renders, D moves right on screen, a click reaches the world, and 
     if (!(await page.eval(`render3DSupported()`))) return; // no WebGL in this browser
     await page.eval(`send({ type: "modTeleport", x: 4, y: 6 }); true`); // open ground (spawn hugs the obelisk)
     await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 4, state.players.get(state.selfId).y - 6) < 1`, { label: "on open ground" });
-    await page.eval(`set3DMode(true); true`);
+    // Cheapest quality: software WebGL on a busy CI machine can take a second per frame.
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); true`);
     await page.waitFor(`is3DActive() && Render3D.stats().chunks > 4`, { label: "3D terrain built", timeout: 20000 });
     // D is camera-relative: with the default camera it moves the character right on screen.
     const before = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
-    await page.holdKey("d", 700, "KeyD");
-    // Software WebGL renders slowly here, so give the snapshot a moment to land.
-    await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${before.x}, state.players.get(state.selfId).y - ${before.y}) > 1`, { label: "D moves the character", timeout: 6000 });
+    // Hold until it has moved (a fixed short hold can collapse into key-down + key-up arriving
+    // together behind one slow frame).
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "d", code: "KeyD", windowsVirtualKeyCode: 68 });
+    try {
+      await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${before.x}, state.players.get(state.selfId).y - ${before.y}) > 1.5`, { label: "D moves the character", timeout: 10000 });
+    } finally {
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "d", code: "KeyD", windowsVirtualKeyCode: 68 });
+    }
     await delay(300);
-    const after = await page.eval(`(({ x, y }) => ({ x, y }))(state.players.get(state.selfId))`);
-    // Both points through the same (current) camera: the camera follows you, so the start
-    // point must be projected now too.
-    const sx0 = await page.eval(`Render3D.projectToScreen(${before.x}, ${before.y}).x`);
-    const sx1 = await page.eval(`Render3D.projectToScreen(${after.x}, ${after.y}).x`);
+    // Both points through the same camera, in one go (a frame between two calls moves the
+    // camera, which follows you).
+    const proj = await page.eval(`(() => {
+      const me = state.players.get(state.selfId);
+      return { after: { x: me.x, y: me.y }, sx0: Render3D.projectToScreen(${before.x}, ${before.y}).x, sx1: Render3D.projectToScreen(me.x, me.y).x };
+    })()`);
+    const after = proj.after;
     assert.ok(Math.hypot(after.x - before.x, after.y - before.y) > 1, "the character moved");
-    assert.ok(sx1 - sx0 > 40, `D moved the character right on screen (${(sx1 - sx0).toFixed(0)} px)`);
+    assert.ok(proj.sx1 - proj.sx0 > 40, `D moved the character right on screen (${(proj.sx1 - proj.sx0).toFixed(0)} px)`);
     // The mouse over the terrain picks the tile under it (used for clicks and Space/F aiming).
-    const p = await page.eval(`Render3D.projectToScreen(${after.x + 3}, ${after.y}, 0)`);
-    const picked = await page.eval(`Render3D.screenToWorld(${p.x}, ${p.y})`);
-    assert.ok(picked && Math.hypot(picked.x - (after.x + 3), picked.y - after.y) < 1.5, `terrain pick lands near the point (${JSON.stringify(picked)})`);
+    // Pick a spot nobody stands on (characters are picked before the ground).
+    const pick = await page.eval(`(() => {
+      const me = state.players.get(state.selfId);
+      const busy = (x, y) => [...state.players.values(), ...state.npcs.values(), ...state.mobs.values()].some((e) => e && Math.hypot((e.renderX ?? e.x) - x, (e.renderY ?? e.y) - y) < 2.2);
+      for (const [dx, dy] of [[3, 0], [0, 3], [-3, 0], [0, -3], [3, 3], [-3, 3], [3, -3], [-3, -3]]) {
+        const x = me.x + dx, y = me.y + dy;
+        if (busy(x, y)) continue;
+        const p = Render3D.projectToScreen(x, y, 0);
+        return { want: { x, y }, picked: Render3D.screenToWorld(p.x, p.y) };
+      }
+      return null;
+    })()`);
+    assert.ok(pick, "found an empty spot to click");
+    assert.ok(pick.picked && Math.hypot(pick.picked.x - pick.want.x, pick.picked.y - pick.want.y) < 1.5, `terrain pick lands near the point (${JSON.stringify(pick)})`);
     // Teleporting in 3D keeps working (the server is not swamped by the wider view).
     await page.eval(`send({ type: "modTeleport", x: 28, y: -140 }); true`);
     await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - 28, state.players.get(state.selfId).y + 140) < 2`, { label: "teleported in 3D", timeout: 8000 });
@@ -1034,7 +1053,12 @@ test("3D: W walks straight into the screen at any camera angle (not the nearest 
     await page.eval(`state.cam3D.yaw = ${yaw}; true`);
     await delay(300);
     const start = await page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x, y: p.y }; })()`);
-    await page.holdKey("w", 1400, "KeyW");
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 });
+    try {
+      await page.waitFor(`Math.hypot(state.players.get(state.selfId).x - ${start.x}, state.players.get(state.selfId).y - ${start.y}) > 3`, { label: "W walks", timeout: 10000 });
+    } finally {
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "w", code: "KeyW", windowsVirtualKeyCode: 87 });
+    }
     await delay(400);
     const end = await page.eval(`(() => { const p = state.players.get(state.selfId); return { x: p.x, y: p.y }; })()`);
     const walked = Math.hypot(end.x - start.x, end.y - start.y);
