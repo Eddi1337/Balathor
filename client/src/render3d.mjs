@@ -1300,6 +1300,7 @@ import * as THREE from "three";
     const belt = accent.clone().offsetHSL(0, -0.05, -0.18);
     const hair = new T.Color(HAIR[Math.floor(strHash(String(ent.id)) * HAIR.length)]);
     const eye = new T.Color(0x1d1a22), white = new T.Color(0xffffff);
+    const cheek = skin.clone().offsetHSL(0.98, 0.2, -0.05);
 
     // Feet: floating boots that stride.
     const feet = [];
@@ -1309,93 +1310,78 @@ import * as THREE from "three";
       inner.add(foot);
       feet.push(foot);
     }
-    // Upper body: torso + head + floating hands move (bob, lean) together.
+    // Upper body: torso, head, hair/headgear and shoulder pads in ONE mesh (draw calls matter
+    // with a forest full of goblins); hands float separately.
     const upper = new T.Group();
     inner.add(upper);
-    const torso = partMesh((b) => {
+    const hy = 1.1; // head centre
+    upper.add(partMesh((b) => {
       pushBox(b, 0, 0.5, 0, 0.46, 0.44, 0.56, body, body.clone().offsetHSL(0, 0, 0.07));
       pushBox(b, 0.005, 0.33, 0, 0.48, 0.07, 0.58, belt, belt);
       pushBox(b, 0.235, 0.55, 0, 0.02, 0.22, 0.3, body.clone().offsetHSL(0, 0.02, 0.1), null, 1);
-    });
-    upper.add(torso);
-    const head = new T.Group();
-    head.position.y = 1.1;
-    const skull = partMesh((b) => {
-      pushBox(b, 0, 0, 0, 0.8, 0.72, 0.8, skin, skin.clone().offsetHSL(0, 0, 0.04), 0.86);
+      pushBox(b, 0, hy, 0, 0.8, 0.72, 0.8, skin, skin.clone().offsetHSL(0, 0, 0.04), 0.86);
       for (const ez of [-0.16, 0.16]) {
-        pushBox(b, 0.405, 0.02, ez, 0.02, 0.21, 0.11, eye, null, 1);
-        pushBox(b, 0.418, 0.08, ez - 0.025, 0.02, 0.06, 0.045, white, null, 1);
+        pushBox(b, 0.405, hy + 0.02, ez, 0.02, 0.21, 0.11, eye, null, 1);
+        pushBox(b, 0.418, hy + 0.08, ez - 0.025, 0.02, 0.06, 0.045, white, null, 1);
+        pushBox(b, 0.405, hy - 0.2, ez * 1.5, 0.02, 0.06, 0.1, cheek, null, 1);
       }
-      pushBox(b, 0.405, -0.2, -0.24, 0.02, 0.06, 0.1, skin.clone().offsetHSL(0.98, 0.2, -0.05), null, 1);
-      pushBox(b, 0.405, -0.2, 0.24, 0.02, 0.06, 0.1, skin.clone().offsetHSL(0.98, 0.2, -0.05), null, 1);
-      // Hair / headgear by class.
       if (ent.classId === "mage") {
-        pushBox(b, 0, 0.4, 0, 1.06, 0.08, 1.06, accent, accent.clone().offsetHSL(0, 0, 0.06));
+        pushBox(b, 0, hy + 0.4, 0, 1.06, 0.08, 1.06, accent, accent.clone().offsetHSL(0, 0, 0.06));
         for (let i = 0; i < 3; i++) {
           const w = 0.66 - i * 0.18;
-          pushBox(b, -0.05 * i, 0.56 + i * 0.2, 0.03 * i, w, 0.22, w, accent, accent.clone().offsetHSL(0, 0, 0.06));
+          pushBox(b, -0.05 * i, hy + 0.56 + i * 0.2, 0.03 * i, w, 0.22, w, accent, accent.clone().offsetHSL(0, 0, 0.06));
         }
-        pushBox(b, -0.2, 1.08, 0.08, 0.14, 0.14, 0.14, accent, null);
+        pushBox(b, -0.2, hy + 1.08, 0.08, 0.14, 0.14, 0.14, accent, null);
       } else if (ent.classId === "knight") {
         const steel = accent.clone().lerp(new T.Color(0xd4dae2), 0.4);
-        pushBox(b, -0.02, 0.18, 0, 0.88, 0.46, 0.88, steel, steel.clone().offsetHSL(0, 0, 0.06));
-        pushBox(b, 0.43, 0.04, 0, 0.04, 0.06, 0.52, eye, null, 1);
-        pushBox(b, -0.06, 0.5, 0, 0.5, 0.14, 0.12, body, body.clone().offsetHSL(0, 0, 0.08));
-      } else if (ent.classId === "ranger") {
-        pushBox(b, -0.04, 0.24, 0, 0.88, 0.4, 0.88, accent, accent.clone().offsetHSL(0, 0, 0.05));
-        pushBox(b, -0.4, -0.06, 0, 0.12, 0.6, 0.86, accent, null);
-        pushBox(b, -0.3, 0.46, 0, 0.3, 0.14, 0.3, accent, null);
-      } else {
-        pushBox(b, -0.03, 0.38, 0, 0.86, 0.16, 0.86, hair, hair.clone().offsetHSL(0, 0, 0.06));
-        pushBox(b, -0.36, 0.06, 0, 0.14, 0.6, 0.86, hair, null);
-        pushBox(b, 0.36, 0.28, -0.24, 0.12, 0.12, 0.36, hair, null);
-      }
-    });
-    head.add(skull);
-    upper.add(head);
-    if (ent.classId === "knight") {
-      // Floating shoulder pads.
-      const pads = partMesh((b) => {
+        pushBox(b, -0.02, hy + 0.18, 0, 0.88, 0.46, 0.88, steel, steel.clone().offsetHSL(0, 0, 0.06));
+        pushBox(b, 0.43, hy + 0.04, 0, 0.04, 0.06, 0.52, eye, null, 1);
+        pushBox(b, -0.06, hy + 0.5, 0, 0.5, 0.14, 0.12, body, body.clone().offsetHSL(0, 0, 0.08));
         for (const pz of [-0.38, 0.38]) pushBox(b, 0, 0.75, pz, 0.32, 0.14, 0.24, accent, accent.clone().offsetHSL(0, 0, 0.08));
-      });
-      upper.add(pads);
-    }
+      } else if (ent.classId === "ranger") {
+        pushBox(b, -0.04, hy + 0.24, 0, 0.88, 0.4, 0.88, accent, accent.clone().offsetHSL(0, 0, 0.05));
+        pushBox(b, -0.4, hy - 0.06, 0, 0.12, 0.6, 0.86, accent, null);
+        pushBox(b, -0.3, hy + 0.46, 0, 0.3, 0.14, 0.3, accent, null);
+      } else {
+        pushBox(b, -0.03, hy + 0.38, 0, 0.86, 0.16, 0.86, hair, hair.clone().offsetHSL(0, 0, 0.06));
+        pushBox(b, -0.36, hy + 0.06, 0, 0.14, 0.6, 0.86, hair, null);
+        pushBox(b, 0.36, hy + 0.28, -0.24, 0.12, 0.12, 0.36, hair, null);
+      }
+    }));
+    // Hands, each one mesh with whatever it holds.
     const hands = [];
-    for (const hz of [-0.39, 0.39]) {
+    for (const [hz, right] of [[-0.39, false], [0.39, true]]) {
       const hand = new T.Group();
       hand.position.set(0.04, 0.46, hz);
-      hand.add(partMesh((b) => pushBox(b, 0, 0, 0, 0.17, 0.17, 0.17, skin, null, 0.85)));
+      hand.add(partMesh((b) => {
+        pushBox(b, 0, 0, 0, 0.17, 0.17, 0.17, skin, null, 0.85);
+        if (right && ent.classId === "knight") {
+          const blade = new T.Color(0xdfe4ea);
+          pushBox(b, 0, 0.42, 0, 0.06, 0.66, 0.12, blade, blade, 0.9);
+          pushBox(b, 0, 0.08, 0, 0.08, 0.05, 0.3, new T.Color(0xc9a24a), null, 1);
+        } else if (right && ent.classId === "mage") {
+          pushBox(b, 0, 0.3, 0, 0.07, 1.2, 0.07, new T.Color(0x7a5230), null, 0.9);
+        } else if (!right && ent.classId === "knight") {
+          pushBox(b, 0.1, 0.02, -0.04, 0.08, 0.5, 0.42, accent, accent.clone().offsetHSL(0, 0, 0.08));
+        } else if (!right && ent.classId === "ranger") {
+          const wood = new T.Color(0x8a5a2c);
+          pushBox(b, 0.08, 0, 0, 0.06, 0.44, 0.06, wood, null);
+          pushBox(b, 0.02, 0.3, 0, 0.06, 0.22, 0.06, wood, null);
+          pushBox(b, 0.02, -0.3, 0, 0.06, 0.22, 0.06, wood, null);
+          pushBox(b, -0.03, 0, 0, 0.015, 0.8, 0.015, new T.Color(0xe8e2d0), null, 1);
+        }
+      }));
+      if (right && ent.classId === "mage") {
+        const orb = new T.Mesh(new T.BoxGeometry(0.17, 0.17, 0.17), new T.MeshBasicMaterial({ color: accent.clone().offsetHSL(0, 0.2, 0.2), toneMapped: false }));
+        orb.userData.ownMaterial = true;
+        orb.position.y = 0.96;
+        hand.add(orb);
+      }
       upper.add(hand);
       hands.push(hand);
     }
     const [handL, handR] = hands;
-    // Weapons ride in the floating hands.
-    const weapon = new T.Group();
-    handR.add(weapon);
-    if (ent.classId === "knight") {
-      weapon.add(partMesh((b) => {
-        const blade = new T.Color(0xdfe4ea);
-        pushBox(b, 0, 0.42, 0, 0.06, 0.66, 0.12, blade, blade, 0.9);
-        pushBox(b, 0, 0.08, 0, 0.08, 0.05, 0.3, new T.Color(0xc9a24a), null, 1);
-      }));
-      handL.add(partMesh((b) => pushBox(b, 0.1, 0.02, -0.04, 0.08, 0.5, 0.42, accent, accent.clone().offsetHSL(0, 0, 0.08))));
-    } else if (ent.classId === "mage") {
-      weapon.add(partMesh((b) => pushBox(b, 0, 0.3, 0, 0.07, 1.2, 0.07, new T.Color(0x7a5230), null, 0.9)));
-      const orb = new T.Mesh(new T.BoxGeometry(0.17, 0.17, 0.17), new T.MeshBasicMaterial({ color: accent.clone().offsetHSL(0, 0.2, 0.2), toneMapped: false }));
-      orb.userData.ownMaterial = true;
-      orb.position.y = 0.96;
-      weapon.add(orb);
-    } else if (ent.classId === "ranger") {
-      handL.add(partMesh((b) => {
-        const wood = new T.Color(0x8a5a2c);
-        pushBox(b, 0.08, 0, 0, 0.06, 0.44, 0.06, wood, null);
-        pushBox(b, 0.02, 0.3, 0, 0.06, 0.22, 0.06, wood, null);
-        pushBox(b, 0.02, -0.3, 0, 0.06, 0.22, 0.06, wood, null);
-        pushBox(b, -0.03, 0, 0, 0.015, 0.8, 0.015, new T.Color(0xe8e2d0), null, 1);
-      }));
-    }
-
-    g.userData.parts = { feet, hands, handL, handR, head, inner, upper, torso, weapon };
+    g.userData.parts = { feet, hands, handL, handR, inner, upper };
     return g;
   }
 
@@ -1409,23 +1395,19 @@ import * as THREE from "three";
     const eye = new T.Color(0x16131a), white = new T.Color(0xffffff);
     const upper = new T.Group();
     inner.add(upper);
+    const hx = 0.56, hy = 0.86;
     upper.add(partMesh((b) => {
       pushBox(b, 0, 0.56, 0, 0.92, 0.52, 0.62, body, body.clone().offsetHSL(0, 0, 0.06));
       pushBox(b, -0.52, 0.72, 0, 0.18, 0.16, 0.16, dark, null); // tail
-    }));
-    const head = new T.Group();
-    head.position.set(0.56, 0.86, 0);
-    head.add(partMesh((b) => {
-      pushBox(b, 0, 0, 0, 0.58, 0.54, 0.58, body, body.clone().offsetHSL(0, 0, 0.06));
-      pushBox(b, 0.34, -0.1, 0, 0.18, 0.22, 0.3, acc, null);
-      pushBox(b, 0.44, -0.02, 0, 0.03, 0.07, 0.1, eye, null, 1);
+      pushBox(b, hx, hy, 0, 0.58, 0.54, 0.58, body, body.clone().offsetHSL(0, 0, 0.06));
+      pushBox(b, hx + 0.34, hy - 0.1, 0, 0.18, 0.22, 0.3, acc, null);
+      pushBox(b, hx + 0.44, hy - 0.02, 0, 0.03, 0.07, 0.1, eye, null, 1);
       for (const ez of [-0.15, 0.15]) {
-        pushBox(b, 0.295, 0.08, ez, 0.02, 0.15, 0.08, eye, null, 1);
-        pushBox(b, 0.305, 0.12, ez - 0.02, 0.02, 0.05, 0.035, white, null, 1);
-        pushBox(b, -0.08, 0.33, ez, 0.12, 0.16, 0.12, dark, null);
+        pushBox(b, hx + 0.295, hy + 0.08, ez, 0.02, 0.15, 0.08, eye, null, 1);
+        pushBox(b, hx + 0.305, hy + 0.12, ez - 0.02, 0.02, 0.05, 0.035, white, null, 1);
+        pushBox(b, hx - 0.08, hy + 0.33, ez, 0.12, 0.16, 0.12, dark, null);
       }
     }));
-    upper.add(head);
     const feet = [];
     for (const [fx, fz] of [[0.3, -0.2], [0.3, 0.2], [-0.3, -0.2], [-0.3, 0.2]]) {
       const foot = partMesh((b) => pushBox(b, 0, 0, 0, 0.22, 0.16, 0.2, dark, dark.clone().offsetHSL(0, 0, 0.05), 0.8));
@@ -1434,7 +1416,7 @@ import * as THREE from "three";
       inner.add(foot);
       feet.push(foot);
     }
-    g.userData.parts = { feet, head, inner, upper };
+    g.userData.parts = { feet, inner, upper };
     return g;
   }
 
@@ -1557,11 +1539,25 @@ import * as THREE from "three";
       fig.rotation.y = fig.userData.yaw;
       animateFigure(fig, ent, now);
       maybeKickDust(fig, ent, now);
-      // Labels keep a readable size: smaller up close, larger far away (within limits).
+      // Labels keep a readable size: smaller up close, larger far away (within limits). Far
+      // figures drop their name, health bar and shadow (each is a draw call, and a forest can
+      // hold a hundred goblins).
+      const camD = camera.position.distanceTo(fig.position);
       if (fig.userData.label) {
-        const d = camera.position.distanceTo(fig.position);
-        const k = Math.max(0.5, Math.min(1.5, d / 13)) / (ent.scale || 1);
+        const k = Math.max(0.5, Math.min(1.5, camD / 13)) / (ent.scale || 1);
         fig.userData.label.scale.set(2.4 * k, 0.45 * k, 1);
+        fig.userData.label.visible = camD < 34 || ent.self;
+      }
+      if (fig.userData.hp) {
+        const hurt = Number.isFinite(ent.hp) && Number.isFinite(ent.maxHp) && ent.hp < ent.maxHp;
+        const show = camD < (hurt ? 34 : 20);
+        fig.userData.hp.bg.visible = show;
+        fig.userData.hp.fill.visible = show;
+      }
+      const shadowNow = camD < 32;
+      if (fig.userData.castsShadow !== shadowNow) {
+        fig.userData.castsShadow = shadowNow;
+        fig.traverse((o) => { if (o.isMesh && o.material !== fig.userData.xray?.material) o.castShadow = shadowNow; });
       }
       if (fig.userData.hp && Number.isFinite(ent.hp) && Number.isFinite(ent.maxHp) && ent.maxHp > 0) {
         const pct = Math.max(0, Math.min(1, ent.hp / ent.maxHp));
@@ -1599,7 +1595,7 @@ import * as THREE from "three";
         f.position.y = 0.08 + Math.max(0, cw * ph) * 0.09 * amt;
       });
       p.upper.position.y = Math.abs(cw) * 0.05 * amt;
-      p.head.rotation.z = Math.sin(t * 2 + phase) * 0.05 - amt * 0.08;
+      p.upper.rotation.z = Math.sin(t * 2 + phase) * 0.02 - amt * 0.05;
       return;
     }
     // Floating feet stride and lift; hands swing opposite; the body bobs and leans into the run.
@@ -1615,16 +1611,15 @@ import * as THREE from "three";
     p.handR.position.y = 0.46 + Math.abs(sw) * 0.04 + idle * 0.02;
     p.upper.position.y = Math.abs(cw) * 0.06 * amt + idle * 0.012;
     p.inner.rotation.z = -0.13 * amt;
-    p.head.rotation.x = Math.sin(t * 0.9 + phase) * 0.04 * (1 - amt);
     // Attack: the weapon hand thrusts forward and the weapon swings down through it.
     const atk = fig.userData.atk = (fig.userData.atk || 0) + ((ent.attacking ? 1 : 0) - (fig.userData.atk || 0)) * ease(ent.attacking ? 0.55 : 0.18);
     if (atk > 0.01) {
       p.handR.position.x += atk * 0.42;
       p.handR.position.y += atk * 0.22;
-      p.weapon.rotation.z = -atk * 1.3;
+      p.handR.rotation.z = -atk * 1.3;
       p.upper.rotation.y = -atk * 0.25;
     } else {
-      p.weapon.rotation.z = 0;
+      p.handR.rotation.z = 0;
       p.upper.rotation.y = 0;
     }
   }
