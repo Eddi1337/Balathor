@@ -259,7 +259,7 @@ import * as THREE from "three";
     };
     addVoxelGrain(matTerrain, 3.0, 0.1, "terrain");
     addVoxelGrain(matTall, 3.0, 0.16, "tall");
-    matWater = new T.MeshPhongMaterial({ color: 0x3aa2d6, transparent: true, opacity: 0.74, shininess: 110, specular: 0xbfe6ff, depthWrite: false });
+    matWater = new T.MeshPhongMaterial({ color: 0x3aa2d6, transparent: true, opacity: 0.74, shininess: 260, specular: 0x2c4658, depthWrite: false });
     matGlow = new T.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
     matGlow.color.setScalar(2.4); // glows run hot so the bloom pass picks them up
     matFigure = new T.MeshLambertMaterial({ vertexColors: true });
@@ -1436,6 +1436,45 @@ import * as THREE from "three";
     return g;
   }
 
+  // Birds: a round body with the head merged in, a beak, floating wings that flap, tiny feet.
+  function makeBird(ent) {
+    const g = new T.Group();
+    const inner = new T.Group();
+    g.add(inner);
+    const body = new T.Color(ent.body || "#8a7a5a");
+    const belly = body.clone().lerp(new T.Color("#f2ead8"), 0.5);
+    const beak = new T.Color("#f0a93a"), eye = new T.Color(0x16131a), white = new T.Color(0xffffff);
+    const upper = new T.Group();
+    inner.add(upper);
+    upper.add(partMesh((b) => {
+      pushBox(b, 0, 0.42, 0, 0.5, 0.44, 0.44, body, body.clone().offsetHSL(0, 0, 0.06));
+      pushBox(b, 0.18, 0.36, 0, 0.16, 0.28, 0.34, belly, null, 0.9);
+      pushBox(b, 0.3, 0.5, 0, 0.14, 0.08, 0.1, beak, null, 1);
+      pushBox(b, -0.3, 0.5, 0, 0.16, 0.1, 0.24, body.clone().multiplyScalar(0.85), null); // tail
+      for (const ez of [-0.13, 0.13]) {
+        pushBox(b, 0.255, 0.56, ez, 0.02, 0.1, 0.07, eye, null, 1);
+        pushBox(b, 0.262, 0.59, ez - 0.015, 0.02, 0.035, 0.03, white, null, 1);
+      }
+    }));
+    const wings = [];
+    for (const wz of [-0.3, 0.3]) {
+      const wing = new T.Group();
+      wing.position.set(-0.02, 0.48, wz);
+      wing.add(partMesh((b) => pushBox(b, 0, 0, wz > 0 ? 0.08 : -0.08, 0.32, 0.06, 0.2, body.clone().multiplyScalar(0.9), body.clone().offsetHSL(0, 0, 0.05))));
+      upper.add(wing);
+      wings.push(wing);
+    }
+    const feet = [];
+    for (const fz of [-0.09, 0.09]) {
+      const foot = partMesh((b) => pushBox(b, 0.02, 0, 0, 0.12, 0.06, 0.08, beak, null, 0.9));
+      foot.position.set(0, 0.05, fz);
+      inner.add(foot);
+      feet.push(foot);
+    }
+    g.userData.parts = { feet, inner, upper, wings };
+    return g;
+  }
+
   function makeSlime(ent) {
     const g = new T.Group();
     const col = new T.Color(ent.body || "#6fd06a");
@@ -1457,6 +1496,7 @@ import * as THREE from "three";
   function makeFigure(ent) {
     if (ent.kind === "slime") return makeSlime(ent);
     if (ent.kind === "beast") return makeBeast(ent);
+    if (ent.kind === "bird") return makeBird(ent);
     return makeHumanoid(ent);
   }
 
@@ -1506,7 +1546,7 @@ import * as THREE from "three";
         if (ent.label) {
           const sp = new T.Sprite(new T.SpriteMaterial({ map: labelTexture(ent.label, ent.labelColor || "#ffffff"), depthWrite: false, transparent: true }));
           sp.scale.set(2.4, 0.45, 1);
-          sp.position.y = ent.kind === "beast" ? 1.5 : ent.kind === "slime" ? 1.25 : ent.classId === "mage" ? 2.55 : 2.1;
+          sp.position.y = ent.kind === "beast" ? 1.5 : ent.kind === "slime" ? 1.25 : ent.kind === "bird" ? 1.05 : ent.classId === "mage" ? 2.55 : 2.1;
           sp.renderOrder = 5;
           fig.add(sp);
           fig.userData.label = sp;
@@ -1515,9 +1555,11 @@ import * as THREE from "three";
           const bg = new T.Sprite(new T.SpriteMaterial({ color: 0x1a0d0d, depthWrite: false }));
           const fill = new T.Sprite(new T.SpriteMaterial({ color: 0xe0463a, depthWrite: false }));
           bg.scale.set(1.1, 0.1, 1); fill.scale.set(1.06, 0.07, 1);
-          bg.center.set(0.5, 0.5); fill.center.set(0, 0.5);
+          // Both bars share one anchor point; the fill grows from the left edge in SCREEN space
+          // via its centre (an x offset in the figure's space swung around as it turned).
+          bg.center.set(0.5, 0.5); fill.center.set(0.5, 0.5);
           const y = (fig.userData.label ? fig.userData.label.position.y : 1.6) - 0.3;
-          bg.position.y = y; fill.position.set(-0.53, y, 0);
+          bg.position.y = y; fill.position.set(0, y, 0);
           bg.renderOrder = 6; fill.renderOrder = 7;
           fig.add(bg, fill);
           fig.userData.hp = { bg, fill };
@@ -1576,8 +1618,9 @@ import * as THREE from "three";
         fig.traverse((o) => { if (o.isMesh && o.material !== fig.userData.xray?.material) o.castShadow = shadowNow; });
       }
       if (fig.userData.hp && Number.isFinite(ent.hp) && Number.isFinite(ent.maxHp) && ent.maxHp > 0) {
-        const pct = Math.max(0, Math.min(1, ent.hp / ent.maxHp));
-        fig.userData.hp.fill.scale.x = 1.06 * Math.max(0.001, pct);
+        const pct = Math.max(0.001, Math.min(1, ent.hp / ent.maxHp));
+        fig.userData.hp.fill.scale.x = 1.06 * pct;
+        fig.userData.hp.fill.center.x = 0.5 / pct; // left edge stays where the full bar starts
       }
     }
     for (const [id, fig] of entityFigures) {
@@ -1603,6 +1646,16 @@ import * as THREE from "three";
     }
     const stride = t * 9.5 + phase;
     const sw = Math.sin(stride) * amt, cw = Math.cos(stride);
+    if (ent.kind === "bird") {
+      // Hop along when moving; wings flap fast in the air, twitch at rest.
+      const hop = Math.max(0, Math.sin(t * 12 + phase)) * 0.28 * amt;
+      p.inner.position.y = hop;
+      const flap = amt > 0.1 ? Math.sin(t * 28 + phase) * 0.9 * amt : Math.sin(t * 3 + phase) * 0.08;
+      p.wings[0].rotation.x = flap;
+      p.wings[1].rotation.x = -flap;
+      p.upper.rotation.z = -0.1 * amt + Math.sin(t * 1.7 + phase) * 0.04 * (1 - amt);
+      return;
+    }
     if (ent.kind === "beast") {
       // Trot: diagonal pairs of floating feet step together.
       p.feet.forEach((f, i) => {

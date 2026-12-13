@@ -8087,11 +8087,13 @@ function toggle3DMode() {
   set3DMode(!state.render3D);
 }
 
-const BEAST_NAME_RE = /wolf|boar|bear|fox|rat|deer|rabbit|hound|beast|crab|spider|lizard|croc|panther|lion|tiger|stag|hog|warg|jackal|scorpion|beetle/;
+const BEAST_NAME_RE = /wolf|boar|bear|fox|rat|deer|rabbit|hound|beast|crab|spider|lizard|croc|panther|lion|tiger|stag|hog|warg|jackal|scorpion|beetle|gnawer|mole|badger|weasel|ferret|hare|goat|ram|toad|frog|turtle|tortoise/;
+const BIRD_NAME_RE = /finch|jay|crow|raven|hawk|owl|gull|parrot|bird|sparrow|pigeon|robin|wren|magpie|eagle|falcon|vulture|bat\b|heron|crane|duck|goose/;
 function entity3DKind(ent, isMob) {
   if (isMob) {
     const n = (ent.name || "").toLowerCase();
     if (/slime|ooze|blob|jelly/.test(n)) return "slime";
+    if (BIRD_NAME_RE.test(n)) return "bird";
     if (BEAST_NAME_RE.test(n)) return "beast";
   }
   return "humanoid";

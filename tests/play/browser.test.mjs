@@ -1127,3 +1127,42 @@ test("3D: left-clicking a monster attacks it (Cube World style)", { skip }, asyn
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("3D: a monster's health bar fill stays lined up with its background whichever way it faces", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    await page.eval(`send({ type: "modTeleport", x: 97, y: 10 }); true`); // goblins
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); state.cam3D.dist = 9; true`);
+    await page.waitFor(`is3DActive() && [...state.mobs.values()].some((m) => !m.dead)`, { label: "monsters", timeout: 15000 });
+    await delay(1500);
+    // Left edges of the background and the fill in view space (three.js sprite maths:
+    // left = mvPosition.x - center.x * worldScale.x), for a half-health bar at several turns.
+    const misalign = await page.eval(`(() => {
+      const d = Render3D._debug();
+      let fig = null;
+      d.scene.traverse((o) => { if (!fig && o.userData && o.userData.hp) fig = o; });
+      if (!fig) return null;
+      const { bg, fill } = fig.userData.hp;
+      let worst = 0;
+      for (const yaw of [0, 0.8, 1.6, 2.4, 3.2, 4.4]) {
+        fig.rotation.y = yaw;
+        fill.scale.x = 1.06 * 0.5;
+        if (fill.center.x !== 0) fill.center.x = 0.5 / 0.5; // as the renderer sets it for 50%
+        fig.updateMatrixWorld(true);
+        d.camera.updateMatrixWorld();
+        const edge = (sp) => {
+          const p = new sp.position.constructor().setFromMatrixPosition(sp.matrixWorld).applyMatrix4(d.camera.matrixWorldInverse);
+          const sx = new sp.position.constructor().setFromMatrixScale(sp.matrixWorld).x;
+          return p.x - sp.center.x * sx;
+        };
+        worst = Math.max(worst, Math.abs(edge(bg) + 0.02 * fig.scale.x - edge(fill)));
+      }
+      return worst;
+    })()`);
+    assert.ok(misalign !== null, "found a health bar");
+    assert.ok(misalign < 0.05, `fill and background left edges differ by ${misalign.toFixed(3)} units`);
+    await page.eval(`Render3D.setQuality(3, false); true`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
