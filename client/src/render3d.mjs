@@ -604,6 +604,8 @@ import * as THREE from "three";
     hemi.intensity = themeCfg.hemi;
     cloudGroup.visible = themeCfg.clouds;
     torch.intensity = themeCfg.torch || 0;
+    matWater.color.setHex(themeCfg.cubeWorld ? 0x34b9e4 : 0x3aa2d6);
+    matWater.opacity = themeCfg.cubeWorld ? 0.8 : 0.74;
   }
 
   // ── terrain: voxel columns ──────────────────────────────────────────────────
@@ -681,6 +683,8 @@ import * as THREE from "three";
 
   const EARTH = new THREE.Color("#7b5a3a");
   const AO_LEVELS = [0.56, 0.7, 0.85, 1];
+  const FOAM = new THREE.Color("#eef9fc");
+  const nbrs4 = [[0, -1], [1, 0], [0, 1], [-1, 0]];
   const ROCK = new THREE.Color("#8b9196");
   const TRUNK = new THREE.Color("#6e4a2c");
 
@@ -787,6 +791,18 @@ import * as THREE from "three";
         // Props per tile.
         if (tile === TILE.WATER) {
           pushQuad(water, [wx, WATER_SURFACE, wz], [wx, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz + 1], [wx + 1, WATER_SURFACE, wz], top);
+          if (cw || themeCfg.cubeWorld) {
+            // White foam where the water meets land.
+            const fy = WATER_SURFACE + 0.035, fw = 0.16 + hash2(wx * 3, wz * 5) * 0.08;
+            for (const [dx, dy] of nbrs4) {
+              const nt = tAt(lx + dx, ly + dy);
+              if (nt < 0 || nt === TILE.WATER || nt === TILE.VOID) continue;
+              if (dy === -1) pushQuad(terrain, [wx, fy, wz], [wx, fy, wz + fw], [wx + 1, fy, wz + fw], [wx + 1, fy, wz], FOAM);
+              else if (dy === 1) pushQuad(terrain, [wx, fy, wz + 1 - fw], [wx, fy, wz + 1], [wx + 1, fy, wz + 1], [wx + 1, fy, wz + 1 - fw], FOAM);
+              else if (dx === -1) pushQuad(terrain, [wx, fy, wz], [wx, fy, wz + 1], [wx + fw, fy, wz + 1], [wx + fw, fy, wz], FOAM);
+              else pushQuad(terrain, [wx + 1 - fw, fy, wz], [wx + 1 - fw, fy, wz + 1], [wx + 1, fy, wz + 1], [wx + 1, fy, wz], FOAM);
+            }
+          }
         } else if (tile === TILE.TREE || tile === TILE.HOME_TREE) {
           let crowd = 0;
           for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
