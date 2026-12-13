@@ -8125,6 +8125,8 @@ function push3DEntities(out, map, isMob, isNpc = false) {
       hp: Number(ent.hp),
       maxHp: Number(ent.maxHp),
       self: !isMob && !isNpc && ent.id === state.selfId,
+      mounted: !isMob && !isNpc && Boolean(ent.mounted) && !(ent.ship?.boarded),
+      hover: isSciFiWorld() || isPlanetSurfaceWorld(),
       attacking: !isMob && !isNpc && Number.isFinite(ent.lastAttackAt) && now - ent.lastAttackAt < 220
     });
   }

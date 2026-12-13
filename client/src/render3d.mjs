@@ -1398,7 +1398,62 @@ import * as THREE from "three";
     }
     const [handL, handR] = hands;
     g.userData.parts = { feet, hands, handL, handR, inner, upper };
+    if (ent.mounted) addMount(g, ent);
     return g;
+  }
+
+  // Mounts: a Cube World horse (floating hooves that gallop) or, in sci-fi worlds, a hoverboard.
+  const HORSE_COATS = ["#8a5a36", "#5a3a26", "#d9c9a8", "#2e2a2a", "#b07a46", "#e8e2d8"];
+  function addMount(g, ent) {
+    const p = g.userData.parts;
+    const mount = new T.Group();
+    g.add(mount);
+    if (ent.hover) {
+      mount.add(partMesh((b) => {
+        const metal = new T.Color("#9aa6b8");
+        pushBox(b, 0, 0.16, 0, 1.25, 0.08, 0.56, metal, metal.clone().offsetHSL(0, 0, 0.1), 0.85);
+        pushBox(b, 0.58, 0.2, 0, 0.14, 0.06, 0.5, new T.Color(ent.accent || "#5cc8ff"), null, 1);
+      }));
+      const glow = newBuffers();
+      pushBox(glow, 0, 0.09, 0, 1.0, 0.04, 0.4, new T.Color(ent.accent || "#5cc8ff").multiplyScalar(0.7), null, 1);
+      mount.add(new T.Mesh(buffersToGeometry(glow), matGlow));
+      p.inner.position.y = 0.2;
+      p.mount = { group: mount, hover: true, feet: [] };
+      return;
+    }
+    const coat = new T.Color(HORSE_COATS[Math.floor(strHash(String(ent.id) + "h") * HORSE_COATS.length)]);
+    const dark = coat.clone().multiplyScalar(0.6);
+    const mane = coat.clone().offsetHSL(0, -0.1, -0.25);
+    const saddle = new T.Color(ent.accent || "#7a4a2a").offsetHSL(0, -0.05, -0.12);
+    const eye = new T.Color(0x16131a);
+    const body = new T.Group();
+    mount.add(body);
+    body.add(partMesh((b) => {
+      pushBox(b, 0, 0.82, 0, 1.3, 0.56, 0.58, coat, coat.clone().offsetHSL(0, 0, 0.06));
+      pushBox(b, 0.62, 1.18, 0, 0.34, 0.5, 0.34, coat, coat);                 // neck
+      pushBox(b, 0.86, 1.4, 0, 0.56, 0.34, 0.34, coat, coat.clone().offsetHSL(0, 0, 0.05)); // head
+      pushBox(b, 1.15, 1.34, 0, 0.06, 0.08, 0.2, dark, null, 1);              // muzzle
+      for (const ez of [-0.13, 0.13]) {
+        pushBox(b, 0.98, 1.46, ez * 1.32, 0.1, 0.08, 0.02, eye, null, 1);
+        pushBox(b, 0.72, 1.62, ez, 0.08, 0.14, 0.08, coat, null);              // ears
+      }
+      pushBox(b, 0.5, 1.3, 0, 0.42, 0.62, 0.12, mane, mane);                   // mane
+      pushBox(b, -0.72, 0.82, 0, 0.16, 0.5, 0.14, mane, mane);                 // tail
+      pushBox(b, -0.05, 1.12, 0, 0.5, 0.06, 0.62, saddle, saddle.clone().offsetHSL(0, 0, 0.08), 0.9);
+    }));
+    const hooves = [];
+    for (const [hx, hz] of [[0.45, -0.2], [0.45, 0.2], [-0.45, -0.2], [-0.45, 0.2]]) {
+      const hoof = partMesh((b) => pushBox(b, 0, 0, 0, 0.2, 0.36, 0.2, dark, dark.clone().offsetHSL(0, 0, 0.05), 0.85));
+      hoof.position.set(hx, 0.2, hz);
+      hoof.userData.homeX = hx;
+      mount.add(hoof);
+      hooves.push(hoof);
+    }
+    // The rider sits on the saddle, boots dangling at the horse's sides.
+    p.inner.position.y = 0.72;
+    p.feet[0].position.set(0, -0.05, -0.36);
+    p.feet[1].position.set(0, -0.05, 0.36);
+    p.mount = { group: mount, body, feet: hooves };
   }
 
   function makeBeast(ent) {
@@ -1562,7 +1617,7 @@ import * as THREE from "three";
     for (const ent of ctx.entities) {
       seen.add(ent.id);
       let fig = entityFigures.get(ent.id);
-      if (!fig || fig.userData.kind !== ent.kind || fig.userData.classId !== ent.classId || fig.userData.body !== ent.body) {
+      if (!fig || fig.userData.kind !== ent.kind || fig.userData.classId !== ent.classId || fig.userData.body !== ent.body || fig.userData.mounted !== Boolean(ent.mounted) || fig.userData.hover !== Boolean(ent.hover)) {
         if (fig) { entityGroup.remove(fig); disposeFigure(fig); }
         fig = makeFigure(ent);
         fig.userData.kind = ent.kind;
@@ -1570,6 +1625,8 @@ import * as THREE from "three";
         fig.userData.entityId = ent.id;
         fig.userData.classId = ent.classId;
         fig.userData.body = ent.body;
+        fig.userData.mounted = Boolean(ent.mounted);
+        fig.userData.hover = Boolean(ent.hover);
         fig.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
         const blob = makeBlobShadow();
         blob.scale.setScalar(ent.kind === "beast" ? 2.1 : ent.kind === "bird" ? 1.0 : 1.75);
@@ -1579,7 +1636,7 @@ import * as THREE from "three";
         if (ent.label) {
           const sp = new T.Sprite(new T.SpriteMaterial({ map: labelTexture(ent.label, ent.labelColor || "#ffffff"), depthWrite: false, transparent: true }));
           sp.scale.set(2.4, 0.45, 1);
-          sp.position.y = ent.kind === "beast" ? 1.5 : ent.kind === "slime" ? 1.25 : ent.kind === "bird" ? 1.05 : ent.classId === "mage" ? 2.55 : 2.1;
+          sp.position.y = (ent.kind === "beast" ? 1.5 : ent.kind === "slime" ? 1.25 : ent.kind === "bird" ? 1.05 : ent.classId === "mage" ? 2.55 : 2.1) + (ent.mounted ? (ent.hover ? 0.2 : 0.72) : 0);
           sp.renderOrder = 5;
           fig.add(sp);
           fig.userData.label = sp;
@@ -1699,6 +1756,30 @@ import * as THREE from "three";
       });
       p.upper.position.y = Math.abs(cw) * 0.05 * amt;
       p.upper.rotation.z = Math.sin(t * 2 + phase) * 0.02 - amt * 0.05;
+      return;
+    }
+    if (p.mount) {
+      // The mount does the moving: hooves gallop (or the board hovers), the rider rides along.
+      const gal = t * 13 + phase;
+      if (p.mount.hover) {
+        p.mount.group.position.y = Math.sin(t * 3 + phase) * 0.04;
+        p.mount.group.rotation.z = -0.06 * amt;
+        p.inner.position.y = 0.2 + p.mount.group.position.y;
+      } else {
+        p.mount.feet.forEach((f, i) => {
+          const ph = i === 0 || i === 3 ? 1 : -1;
+          f.position.x = f.userData.homeX + Math.sin(gal) * 0.2 * ph * amt;
+          f.position.y = 0.2 + Math.max(0, Math.cos(gal) * ph) * 0.12 * amt;
+        });
+        const bob = Math.abs(Math.cos(gal)) * 0.07 * amt + Math.sin(t * 2 + phase) * 0.01 * (1 - amt);
+        p.mount.body.position.y = bob;
+        p.mount.body.rotation.z = Math.sin(gal) * 0.04 * amt;
+        p.inner.position.y = 0.72 + bob;
+      }
+      p.handL.position.set(0.18, 0.46, -0.32);
+      p.handR.position.set(0.18, 0.46, 0.32);
+      p.upper.position.y = 0;
+      p.inner.rotation.z = -0.05 * amt;
       return;
     }
     // Floating feet stride and lift; hands swing opposite; the body bobs and leans into the run.

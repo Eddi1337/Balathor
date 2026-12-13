@@ -1192,3 +1192,41 @@ test("3D: a monster's health bar fill stays lined up with its background whichev
     assert.deepEqual(page.errors(), [], "no console errors");
   }, { desktop: true });
 });
+
+test("3D: riding a horse shows you on a horse", { skip }, async () => {
+  await withGame(async ({ page }) => {
+    await loginThroughUi(page, { username: "testmod", password: "test-mod-password" });
+    if (!(await page.eval(`render3DSupported()`))) return;
+    // Buy a horse from Holt the stable keeper (he patrols around his stall).
+    await page.eval(`send({ type: "modTeleport", x: 36, y: 14 }); true`);
+    await delay(1200);
+    let bought = false;
+    for (let attempt = 0; attempt < 8 && !bought; attempt += 1) {
+      const holt = await page.eval(`(() => { const n = state.npcs.get("npc_stable_keeper") || [...state.npcs.values()].find((n) => n.id === "npc_stable_keeper"); return n ? { x: n.x, y: n.y } : null; })()`);
+      if (holt) await page.eval(`send({ type: "modTeleport", x: ${holt.x}, y: ${holt.y + 1} }); true`);
+      await delay(700);
+      await page.eval(`state.shop = null; send({ type: "interact" }); true`);
+      await delay(700);
+      const templateId = await page.eval(`(state.shop && state.shop.shopType === "mount" && (state.shop.stock.find((i) => i.type === "mount") || {}).templateId) || null`);
+      if (templateId) {
+        await page.eval(`send({ type: "shopBuy", templateId: ${JSON.stringify(templateId)} }); true`);
+        await page.waitFor(`state.players.get(state.selfId).hasMount === true || state.hasMount === true || (state.self && state.self.hasMount)`, { label: "owns a horse", timeout: 5000 }).catch(() => {});
+        bought = true;
+      }
+    }
+    assert.ok(bought, "bought a horse from Holt");
+    await page.eval(`send({ type: "modTeleport", x: 60, y: 60 }); true`);
+    await delay(800);
+    await page.eval(`set3DMode(true); Render3D.setQuality(0); true`);
+    await page.waitFor(`is3DActive() && Render3D.stats().entities > 0`, { label: "3D on" });
+    await page.eval(`send({ type: "toggleMount" }); true`);
+    await page.waitFor(`state.players.get(state.selfId).mounted === true`, { label: "mounted", timeout: 5000 });
+    await page.waitFor(`(() => { let ok = false; Render3D._debug().scene.traverse((o) => { if (o.userData && o.userData.isSelf && o.userData.parts && o.userData.parts.mount) ok = true; }); return ok; })()`, { label: "your 3D figure rides a horse", timeout: 5000 });
+    // Dismounting puts you back on your feet.
+    await page.eval(`send({ type: "toggleMount" }); true`);
+    await page.waitFor(`state.players.get(state.selfId).mounted === false`, { label: "dismounted", timeout: 5000 });
+    await page.waitFor(`(() => { let fig = null; Render3D._debug().scene.traverse((o) => { if (o.userData && o.userData.isSelf && o.userData.parts) fig = o; }); return fig && !fig.userData.parts.mount; })()`, { label: "back on foot in 3D", timeout: 5000 });
+    await page.eval(`Render3D.setQuality(3, false); true`);
+    assert.deepEqual(page.errors(), [], "no console errors");
+  }, { desktop: true });
+});
